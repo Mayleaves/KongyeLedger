@@ -255,6 +255,18 @@ body[data-style="meditation"] .ent .ico{border-radius:50%}
 .mine-heading h2{font-size:0.9688rem;font-weight:750}
 .mine-version{font-size:0.75rem;color:var(--muted);font-weight:600}
 .mine-auto-meta{margin:10px 4px 0;font-size:0.75rem;color:var(--muted)}
+.listening-section-note{margin:-3px 4px 10px;color:var(--muted);font-size:.8125rem;line-height:1.6}
+.listening-apps summary{display:flex;align-items:center;gap:12px;min-height:66px;padding:12px 0;cursor:pointer;list-style:none}
+.listening-apps summary::-webkit-details-marker{display:none}
+.listening-apps summary .action-copy{flex:1;min-width:0}
+.listening-apps summary .action-copy small{color:var(--muted)}
+.listening-apps summary .action-icon{width:40px;height:40px;flex:none;border-radius:13px}
+.listening-apps summary .mine-row-arrow{transition:transform .15s}
+.listening-apps[open] summary .mine-row-arrow{transform:rotate(90deg)}
+.listening-apps[open] summary{border-bottom:1px solid var(--div)}
+.listening-apps .channel-row{padding-inline:0}
+.listening-sources>.channel-row{border-top:1px solid var(--div)}
+.listening-screen-row .qbtn{padding:6px 9px}
 .mine-group{padding:4px var(--card-padding);border-radius:22px}
 .mine-row{display:flex;align-items:center;gap:13px;width:100%;min-height:64px;padding:12px 0;border:0;border-bottom:1px solid var(--div);background:transparent;color:var(--ink);text-align:left;font:inherit;cursor:pointer}
 .mine-row:last-child{border-bottom:0}
@@ -829,6 +841,7 @@ const IC = {
   editNote:'<path data-tone d="M14.8 4.6l4.6 4.6-9.6 9.6-5.2.8.8-5.2z" fill="currentColor" fill-opacity=".16"/><path d="M13.2 6.2l4.6 4.6M14 19.6h6"/>',
   customCat:'<path data-tone d="M5.5 11.2V6.8A1.8 1.8 0 017.3 5h4.4a1.8 1.8 0 011.27.53l5.5 5.5a2 2 0 010 2.83l-4.6 4.6a2 2 0 01-2.83 0l-5.5-5.5a1.8 1.8 0 01-.54-1.26z" fill="currentColor" fill-opacity=".17"/><circle cx="9.2" cy="8.8" r="1.15" fill="currentColor" stroke="none"/>',
   check:'<path d="M5.5 12.6l4.2 4.2 8.8-9.2" stroke-width="2.3"/>',
+  eyeOff:'<path d="M3 3l18 18M10.6 5.2c.46-.08.93-.12 1.4-.12 4.5 0 7.6 4.3 8.7 6.2a1.4 1.4 0 010 1.44 16.1 16.1 0 01-2.2 2.85M6.2 6.2a18.1 18.1 0 00-2.9 4.3 2.9 2.9 0 000 3c1.2 1.9 4.3 5.4 8.7 5.4 1.8 0 3.4-.6 4.8-1.5M9.9 9.9a3 3 0 004.2 4.2"/>',
   sliders:'<path d="M4 8.5h16M4 15.5h16"/><circle cx="9.5" cy="8.5" r="2.2" fill="#fff"/><circle cx="14.5" cy="15.5" r="2.2" fill="#fff"/>'
 };
 const CBG = {餐饮:'#fef0c4',交通:'#dff0fc',购物:'#fde1ea',居住:'#dff4e4',娱乐:'#ebe2fc',医疗:'#fee2d9',工资:'#daf4e6',兼职:'#fef0c5',理财:'#ddeffd',红包:'#fde0e6',学习:'#e5e9fd',人情:'#fde3ec',收入:'#daf4e6',其他:'#efe9df'};
@@ -1940,7 +1953,7 @@ function renderAutoAndMine(){
   </div>`;
 }
 
-const bundledRelease={tag:'v1.0.14',title:'空叶记账 v1.0.14',notes:'- 将补查通知移到“我的”顶部自动记账卡片，提供直接入口与补查中状态。\n- 历史清理提示在监听恢复后自动消失，支持手动关闭，同一次清理不会反复提示。\n- 保留自动识别、断连重连、通知补查与去重修复，空闲时没有常驻守护通知。'};
+const bundledRelease={tag:'v1.0.18',title:'空叶记账 v1.0.18',notes:'- “最近任务中隐藏”改用划线眼睛图标，保持原配色和开关行为。\n- 监听与权限按自动采集、权限与提醒、后台与显示三组管理，支付应用渠道可展开选择。'};
 let githubCatalog=null, updateBusy=false, updateError='', updateDownloadState={status:'idle'};
 const versionLabel=version=>version?'v'+version.replace(/^v/,''):'未知版本';
 function openUpdateSheet(tab,refresh=false){
@@ -2075,6 +2088,7 @@ const LISTENING_CHANNELS=[
 ];
 let listenerReconnecting=false;
 var notificationChecking=false;
+var listeningAppsExpanded=false;
 function setNotificationCheck(active){notificationChecking=active;if(S.tab==='auto')render();}
 function setListenerReconnect(active){listenerReconnecting=active;if(S.tab==='auto')render();}
 function listenerSummary(){
@@ -2101,26 +2115,38 @@ function listenerWarning(){
 }
 function renderListeningSettings(){
   const mergeCount=S.txns.filter(t=>t.merged).length;
+  const apps=LISTENING_CHANNELS.filter(([key])=>key!=='sms');
+  const enabled=apps.filter(([key])=>S.channels[key]).length;
+  const active=apps.filter(([key])=>listeningState(key)==='active').length;
   return `<div class="mine-page">
-    <section aria-labelledby="mine-channels-title">
-      <div class="mine-heading"><h2 id="mine-channels-title">监听渠道</h2></div>
-      <div class="card screen-setting">
-        <div class="screen-setting-top">
-          <span class="action-icon" aria-hidden="true">${ico('search',22)}</span>
-          <div class="screen-setting-copy"><b>屏幕识别</b><small role="status">${({active:'已连接 · 识别后进入待确认',off:'已暂停 · 开启后识别付款结果',permission:'待授权 · 需开启无障碍权限',disconnected:'未连接 · 请检查无障碍权限',unsupported:'需要 Android 11 或以上版本'}[S.screenRecognition]||'识别支付应用中的付款结果')}</small></div>
+    <section id="listening-sources" class="listening-section" aria-labelledby="mine-channels-title">
+      <div class="mine-heading"><h2 id="mine-channels-title">自动采集</h2></div>
+      ${renderListenerRecovery()}
+      <div class="card mine-group listening-sources">
+        <details class="listening-apps" ${listeningAppsExpanded?'open':''} ontoggle="listeningAppsExpanded=this.open">
+          <summary><span class="action-icon" aria-hidden="true">${ico('bell',20)}</span><span class="action-copy"><b>支付应用通知</b><small>${enabled} 个已开启 · ${active} 个正在监听</small></span><span class="mine-row-arrow" aria-hidden="true">${ico('chevronRight',16)}</span></summary>
+          ${apps.map(renderListeningChannel).join('')}
+        </details>
+        ${renderListeningChannel(['sms','银行动账短信'])}
+        <div class="ent channel-row listening-screen-row">
+          <div class="m"><b>屏幕识别</b><span role="status">${({active:'已连接 · 识别应用内付款页',off:'已暂停 · 补充识别付款页',permission:'待授权 · 需开启无障碍权限',disconnected:'未连接 · 请检查无障碍权限',unsupported:'需要 Android 11 或以上版本'}[S.screenRecognition]||'识别支付应用中的付款结果')}</span></div>
+          <div class="channel-tools">
+          <button type="button" class="qbtn" aria-label="屏幕识别说明与权限设置" onclick="Ledger.configure('screen-recognition')">说明</button>
           <button type="button" class="sw ${S.screenRecognition==='active'?'':'off'}" role="switch" aria-checked="${S.screenRecognition==='active'}" aria-label="屏幕识别开关" ${S.screenRecognition==='unsupported'?'disabled':''} onclick="Ledger.configure('${S.screenRecognition==='active'?'screen-pause':'screen-recognition'}')"></button>
+          </div>
         </div>
-        <button type="button" class="screen-setting-help" onclick="Ledger.configure('screen-recognition')"><span>识别说明与权限设置</span>${ico('chevronRight',16)}</button>
         ${S.screenRecognitionError?`<p class="mine-auto-meta" role="status">${esc(S.screenRecognitionError)}</p>`:''}
       </div>
-      ${renderListenerRecovery()}
-      <div class="card mine-group">${LISTENING_CHANNELS.map(renderListeningChannel).join('')}</div>
       <p class="mine-auto-meta">已合并 ${mergeCount} 笔重复通知 · ${Object.keys(S.rules).length} 条商户规则</p>
     </section>
-    <section aria-labelledby="mine-permissions-title">
-      <div class="mine-heading"><h2 id="mine-permissions-title">系统权限与后台运行</h2></div>
-      ${S.collectorStopReason?`<div class="channel-recovery stop-history"><span>${esc(S.collectorStopReason)}</span><div class="stop-history-actions"><button class="qbtn" onclick="Ledger.configure('background-settings')">去设置</button><button type="button" class="stop-dismiss" aria-label="关闭此次清理提示" onclick="Ledger.configure('dismiss-collector-stop')">知道了</button></div></div>`:''}
+    <section id="listening-permissions" class="listening-section" aria-labelledby="mine-permissions-title">
+      <div class="mine-heading"><h2 id="mine-permissions-title">权限与提醒</h2></div>
       <div class="card mine-group">${renderLedgerPermissions()}</div>
+    </section>
+    <section id="listening-background" class="listening-section" aria-labelledby="mine-background-title">
+      <div class="mine-heading"><h2 id="mine-background-title">后台与显示</h2></div>
+      ${S.collectorStopReason?`<div class="channel-recovery stop-history"><span>${esc(S.collectorStopReason)}</span><div class="stop-history-actions"><button class="qbtn" onclick="Ledger.configure('background-settings')">去设置</button><button type="button" class="stop-dismiss" aria-label="关闭此次清理提示" onclick="Ledger.configure('dismiss-collector-stop')">知道了</button></div></div>`:''}
+      <div class="card mine-group">${renderLedgerBackground()}</div>
     </section>
   </div>`;
 }
@@ -2134,18 +2160,24 @@ function renderListenerRecovery(){
     <button class="qbtn" onclick="Ledger.configure('${action}')" ${reconnecting?'disabled':''}>${reconnecting?'连接中…':label}</button></div>`;
 }
 function renderLedgerPermissions(){
-  const {notification,sms,reminders,battery}=S.permissions||{};
+  const {notification,sms,reminders}=S.permissions||{};
   const reminderStatus={
     active:'已授权',off:'记账提醒已关闭，点击启用',
     permission:'未授权，无法发送记账提醒',
     'channel-blocked':'系统已关闭记账提醒通知类别，点击设置'
   }[reminders]||'查看记账提醒权限';
   return [
-    mineRow('bell','通知读取权',notification?'已授权':'未授权，无法监听付款通知',"Ledger.configure('notification')",'',!notification),
-    mineRow('message','短信权限',sms==='active'?'已授权':sms==='partial'?'短信权限不完整，点击授权':'未授权，无法读取银行动账短信',"Ledger.configure('sms')",'',sms!=='active'),
-    mineRow('cal','记账提醒',reminderStatus,"Ledger.configure('reminders')","sand",reminders!=='active'),
+    mineRow('bell','读取支付通知',notification?'已授权 · 识别支付应用发出的通知':'未授权，无法监听付款通知',"Ledger.configure('notification')",'',!notification),
+    mineRow('message','读取银行短信',sms==='active'?'已授权 · 识别银行动账短信':sms==='partial'?'短信权限不完整，点击授权':'未授权，无法读取银行动账短信',"Ledger.configure('sms')",'',sms!=='active'),
+    mineRow('cal','发送记账提醒',reminderStatus,"Ledger.configure('reminders')","sand",reminders!=='active')
+  ].join('');
+}
+function renderLedgerBackground(){
+  const battery=Boolean(S.permissions?.battery);
+  return [
     mineRow('battery','电池优化',battery?'已获电池优化豁免':'电池优化开启，后台监听可能中断',"Ledger.configure('battery')","mint",!battery),
-    mineRow('sliders','后台与自启动','允许后台自启动、省电无限制，并在最近任务中锁定应用',"Ledger.configure('background-settings')")
+    mineRow('sliders','后台与自启动','允许后台自启动并设为省电无限制；未隐藏任务时可锁定最近任务卡片',"Ledger.configure('background-settings')"),
+    `<div class="mine-row"><span class="action-icon plum" aria-hidden="true">${ico('eyeOff',20)}</span><span class="action-copy"><b>最近任务中隐藏</b><small>隐藏后从桌面图标打开；仅隐藏任务卡片，不保证后台保活</small></span><button type="button" class="sw ${S.hideFromRecents?'':'off'}" role="switch" aria-checked="${Boolean(S.hideFromRecents)}" aria-label="最近任务中隐藏" onclick="Ledger.configure('toggle-hide-recents')"></button></div>`
   ].join('');
 }
 function listeningState(channel){

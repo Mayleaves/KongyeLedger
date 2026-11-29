@@ -70,11 +70,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         entryIntent = intent
+        applyRecentTaskSetting()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
+        applyRecentTaskSetting()
         if (Build.VERSION.SDK_INT >= 31) {
             splashScreen.setOnExitAnimationListener { it.remove() }
         }
@@ -162,10 +164,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyRecentTaskSetting()
         store?.let(::refreshLedger)
     }
 
+    private fun applyRecentTaskSetting() {
+        runCatching { LedgerRecentTasks(applicationContext).applySaved() }
+            .onFailure { android.util.Log.w("LedgerRecentTasks", "Unable to apply recent task visibility") }
+    }
+
     private fun refreshLedger(store: Store) {
+        applyRecentTaskSetting()
         LedgerCaptureMonitor.refresh(applicationContext)
         store.updateCollectorStopNotice(eventAt=collectorStopTime(applicationContext))
         if (store.setting("autoGuard", "true") == "true" && store.setting("notifications", "true") == "true") {

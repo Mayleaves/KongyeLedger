@@ -511,6 +511,14 @@ internal fun LedgerWebScreen(
                     }
                     "sms" -> requestSmsAccess()
                     "reminders" -> requestReminderAccess()
+                    "toggle-hide-recents" -> {
+                        val recentTasks=LedgerRecentTasks(activity)
+                        runCatching { recentTasks.setHidden(!recentTasks.hidden) }
+                            .onSuccess {
+                                store.changed()
+                                result(if(recentTasks.hidden) "已在最近任务中隐藏，可从桌面图标重新打开。" else "已恢复在最近任务中显示。")
+                            }.onFailure { result("最近任务设置失败，请重试。") }
+                    }
                     "dismiss-collector-stop" -> store.dismissCollectorStopNotice()
                     "background-settings" -> openSettings(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")),
@@ -684,7 +692,7 @@ private class LedgerWebBridge(
     @JavascriptInterface fun startupFailed() = launch("startup-error")
 
     @JavascriptInterface fun configure(action: String) {
-        if (action in listOf("notification", "notification-retry", "notification-check-today", "screen-recognition", "screen-enable", "screen-pause", "sms", "reminders", "battery", "background-settings", "dismiss-collector-stop")) launch(action)
+        if (action in listOf("notification", "notification-retry", "notification-check-today", "screen-recognition", "screen-enable", "screen-pause", "sms", "reminders", "battery", "background-settings", "dismiss-collector-stop", "toggle-hide-recents")) launch(action)
     }
     @JavascriptInterface fun importFile(format: String) {
         if (format in listOf("json", "csv", "bills")) launch("import-$format")
@@ -787,6 +795,7 @@ private class LedgerWebBridge(
             .put("screenRecognitionWanted", store.setting("screenRecognition", "false") == "true")
             .put("screenRecognitionError", store.setting("screenRecognitionError"))
             .put("collectorStopReason", store.setting("collectorStopReason"))
+            .put("hideFromRecents", LedgerRecentTasks(store.ctx).hidden)
             .put("permissions", JSONObject()
                 .put("notification", hasNotificationAccess)
                 .put("sms", smsStatus)

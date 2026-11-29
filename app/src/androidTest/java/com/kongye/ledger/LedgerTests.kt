@@ -38,6 +38,12 @@ class LedgerTests:Instrumentation(){
  }
  override fun onStart(){val result=Bundle();try{
  require(targetContext.packageName.endsWith(".qa")) { "Tests must use the isolated QA package" }
+ if (mode == "recent-tasks") {
+  verifyRecentTasks()
+  result.putString("stream", "PASS: recent-task exclusion toggles, persists through a reopened settings instance, restores task visibility, and preserves the bookkeeping switch")
+  finish(RESULT_OK,result)
+  return
+ }
  if (mode == "stop-notice") {
   verifyStopNotice()
   result.putString("stream", "PASS: historical stop notice disappears on recovery, stays dismissed across reloads, new stops can alert, and old or paused notices stay hidden")
@@ -720,6 +726,29 @@ class LedgerTests:Instrumentation(){
   check(store.rows("RawEvent").single().optString("source")=="screen")
   SystemClock.sleep(6_000)
   check(store.txns().size==1)
+ }
+
+ private fun verifyRecentTasks() {
+  val context=targetContext
+  val setting=LedgerRecentTasks(context)
+  val previous=setting.hidden
+  val store=Store.get(context)
+  val auto=store.setting("autoGuard","true")
+  val manager=context.getSystemService(android.app.ActivityManager::class.java)
+  fun excluded()=manager.appTasks.isNotEmpty() && manager.appTasks.all {
+   (it.taskInfo?.baseIntent?.flags ?: 0) and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS!=0
+  }
+  try {
+   context.startActivity(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+   awaitCondition("QA activity task was not created") { manager.appTasks.isNotEmpty() }
+   runOnMainSync { setting.setHidden(true) }
+   check(excluded() && LedgerRecentTasks(context).hidden)
+   runOnMainSync { LedgerRecentTasks(context).applySaved() }
+   check(excluded())
+   runOnMainSync { setting.setHidden(false) }
+   check(!excluded() && !LedgerRecentTasks(context).hidden)
+   check(store.setting("autoGuard","true")==auto)
+  } finally { runOnMainSync { setting.setHidden(previous) } }
  }
 
  private fun verifyStopNotice() {
