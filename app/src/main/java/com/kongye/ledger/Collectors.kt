@@ -66,11 +66,13 @@ class PaymentListener:NotificationListenerService(){
   private val listenerConnection = MutableStateFlow(false)
   internal val connection = listenerConnection.asStateFlow()
   val connected: Boolean get() = connection.value
-  private var boundListener: PaymentListener? = null
+  @Volatile private var boundListener: PaymentListener? = null
   private val repairing = AtomicBoolean(false)
 
   internal fun requestConnection(context: Context) {
    if (connected || repairing.get() || !notificationAccess(context)) return
+   val store=Store.get(context)
+   if(store.setting("autoGuard","true")!="true" || store.setting("notifications","true")!="true")return
    runCatching { requestRebind(paymentListenerComponent(context)) }
     .onFailure { android.util.Log.w("LedgerCapture", "Unable to request notification listener connection") }
   }
@@ -116,14 +118,41 @@ class PaymentListener:NotificationListenerService(){
    }
   }
  }
+ private val repairHandler=android.os.Handler(android.os.Looper.getMainLooper())
+ private var repairDelay=1_000L
+ private val repair=object:Runnable {
+  override fun run() {
+   if(connected || !notificationAccess(this@PaymentListener))return
+   val store=Store.get(this@PaymentListener)
+   if(store.setting("autoGuard","true")!="true" || store.setting("notifications","true")!="true")return
+   requestConnection(applicationContext)
+   repairDelay=(repairDelay*2).coerceAtMost(60_000)
+   repairHandler.postDelayed(this,repairDelay)
+  }
+ }
  override fun onListenerConnected() {
+  repairHandler.removeCallbacks(repair)
+  repairDelay=1_000
   boundListener = this
   listenerConnection.value = true
+  LedgerCaptureMonitor.refresh(applicationContext)
+  val store=Store.get(this)
+  store.changed()
+  val existing=runCatching { activeNotifications.orEmpty().toList() }.getOrDefault(emptyList())
+  captureExecutor.execute {
+   existing.filter { it.postTime>=System.currentTimeMillis()-24L*60*60*1000 }.sortedBy { it.postTime }.forEach {
+    runCatching { capturePaymentNotification(store,it) }
+     .onFailure { android.util.Log.w("LedgerCapture","Notification catch-up failed") }
+   }
+  }
  }
  override fun onListenerDisconnected() {
   clearConnection()
+  repairHandler.removeCallbacks(repair)
+  repairHandler.postDelayed(repair,1_000)
  }
  override fun onDestroy() {
+  repairHandler.removeCallbacks(repair)
   clearConnection()
   super.onDestroy()
  }
@@ -131,6 +160,7 @@ class PaymentListener:NotificationListenerService(){
   if (boundListener !== this) return
   boundListener = null
   listenerConnection.value = false
+  Store.get(this).changed()
  }
  override fun onNotificationPosted(sbn:StatusBarNotification){
   captureExecutor.execute {

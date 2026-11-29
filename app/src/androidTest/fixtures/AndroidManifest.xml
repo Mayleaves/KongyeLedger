@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.eg.android.AlipayGphone">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+  <application android:label="付款采集联调样本（非支付宝）" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
+    <activity android:name=".CaptureFixtureActivity" android:exported="true"/>
+  </application>
+</manifest>

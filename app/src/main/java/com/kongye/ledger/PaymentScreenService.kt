@@ -45,6 +45,7 @@ class PaymentScreenService : AccessibilityService() {
     private var lastCapture = 0L
     private var stopped = false
     private var scanScheduled = false
+    private var scanDue = 0L
     // Some payment WebViews omit accessibility events when restored from the background.
     // Keep checking the foreground package; readPayment never captures other apps or a locked screen.
     private val scan = Runnable {
@@ -52,21 +53,26 @@ class PaymentScreenService : AccessibilityService() {
         try { readPayment() } finally { scheduleScan(5000) }
     }
     private fun scheduleScan(delay: Long) {
-        if (stopped || scanScheduled) return
+        if (stopped) return
+        val due=android.os.SystemClock.elapsedRealtime()+delay
+        if(scanScheduled && scanDue<=due)return
+        if(scanScheduled)handler.removeCallbacks(scan)
         scanScheduled = true
+        scanDue=due
         handler.postDelayed(scan, delay)
     }
 
     override fun onServiceConnected() {
         connected = true
+        LedgerCaptureMonitor.refresh(applicationContext)
         Store.get(this).changed()
-        scheduleScan(950)
+        scheduleScan(300)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.packageName?.toString() !in paymentNotificationChannels.values) return
         android.util.Log.d("LedgerScreen", "Supported app accessibility event")
-        scheduleScan(950)
+        scheduleScan(300)
     }
 
     private fun permittedPackage(): String? {
@@ -80,17 +86,27 @@ class PaymentScreenService : AccessibilityService() {
         return pkg.takeIf { it in paymentNotificationChannels.values && store.notificationChannelEnabled(it) }
     }
 
+    // A valid screenshot can finish OCR after the user has already left the payment app.
+    // Recheck consent and the channel, but do not discard that captured payment on app switches.
+    private fun maySaveCapture(pkg:String):Boolean {
+        if(stopped)return false
+        val store=Store.get(this)
+        return store.setting("autoGuard","true")=="true" &&
+            store.notificationChannelEnabled(pkg) && screenRecognitionStatus(this)=="active"
+    }
+
     private fun readPayment() {
         if (Build.VERSION.SDK_INT < 30 || reading) return
         val pkg = permittedPackage() ?: return
         val since = android.os.SystemClock.elapsedRealtime() - lastCapture
-        if (since < 2500) {
-            scheduleScan(2500 - since)
+        if (since < 750) {
+            scheduleScan(750 - since)
             return
         }
         reading = true
         android.util.Log.d("LedgerScreen", "Reading supported payment app")
         lastCapture = android.os.SystemClock.elapsedRealtime()
+        val capturedAt=System.currentTimeMillis()
         takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 val buffer = result.hardwareBuffer
@@ -115,19 +131,18 @@ class PaymentScreenService : AccessibilityService() {
                 }
                 task
                     .addOnSuccessListener { text ->
-                        if (permittedPackage() == pkg) {
+                        if (maySaveCapture(pkg)) {
                             if (Store.get(this@PaymentScreenService).setting("screenRecognitionError").isNotBlank()) {
                                 Store.get(this@PaymentScreenService).set("screenRecognitionError", "")
                             }
-                            val now = System.currentTimeMillis()
                             val lines = text.textBlocks.flatMap { it.lines }
                                 .sortedWith(compareBy({ it.boundingBox?.top ?: 0 }, { it.boundingBox?.left ?: 0 }))
                                 .joinToString("\n") { it.text }
-                            val payment = ScreenPaymentParser.parse(pkg, lines, now)
+                            val payment = ScreenPaymentParser.parse(pkg, lines, capturedAt)
                             android.util.Log.d("LedgerScreen", if (payment == null) "No unambiguous payment on screen" else "Payment recognized")
                             if (payment != null) worker.execute {
                                 val store = Store.get(this@PaymentScreenService)
-                                if (store.setting("screenRecognition", "false") == "true" && store.setting("autoGuard", "true") == "true") {
+                                if (maySaveCapture(pkg)) {
                                     val key = listOf(pkg, payment.merchant, payment.cents, payment.time / 60_000).joinToString("|")
                                     runCatching { store.ingest("screen", pkg, "屏幕识别", payment.json().toString(), payment.time, key) }
                                         .onFailure { android.util.Log.w("LedgerCapture", "Screen payment could not be saved") }

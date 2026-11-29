@@ -128,13 +128,15 @@ class Store private constructor(val ctx:Context) {
    }
    val sameMerchant=!txnMerchantUnknown && !candidateMerchantUnknown &&
        (txn.merchant.contains(candidate.merchant,true)||candidate.merchant.contains(txn.merchant,true))
+   val alipayDetail=isAlipayDetailForNotice(raw,txn,candidate)
    val blocked=forbidden.any { pair -> (pair.optString("a")==id && pair.optString("b") in candidate.events) ||
        (pair.optString("b")==id && pair.optString("a") in candidate.events) }
    candidate.source=="自动" && !blocked && !sameOrigin && !conflictingSerial && !conflictingAccount &&
-       (sameSerial || differentSource && (sameAccount && (sameMerchant || txnMerchantUnknown || candidateMerchantUnknown) || sameMerchant))
+       (alipayDetail || sameSerial || differentSource && (sameAccount && (sameMerchant || txnMerchantUnknown || candidateMerchantUnknown) || sameMerchant))
   }
   val existing=matches.singleOrNull()?.takeIf { similar.size==1 }
   if(existing!=null && remind){
+   val alipayDetail=isAlipayDetailForNotice(raw,txn,existing)
    existing.events.add(id)
    if(txn.merchant!="待确认商户" && (existing.merchant=="待确认商户" || txn.merchant.length>existing.merchant.length)){
     existing.merchant=txn.merchant
@@ -142,15 +144,20 @@ class Store private constructor(val ctx:Context) {
    }
    if(existing.account.isBlank())existing.account=txn.account
    if(existing.serial.isBlank())existing.serial=txn.serial
+   if(alipayDetail)existing.time=txn.time
    put("Txn",existing.id,existing.json())
-   record("已合并","金额、时间及商户或账户吻合")
+   record("已合并",if(alipayDetail)"支付宝账单详情补全交易提醒" else "金额、时间及商户或账户吻合")
    return existing
   }
   linkRefund(txn,all)
   txn.status=if(similar.isNotEmpty() || result.confidence<80 || txn.category=="其他" || txn.direction=="转账") "待确认" else "已入账"
   if(remind)save(txn)else put("Txn",txn.id,txn.json())
   record(txn.status,if(similar.isNotEmpty())"存在相近账目，等待核对"else result.reason)
-  if(remind && txn.status=="待确认") notifyUser(ctx,"噗噗抓到一笔新账目","打开空叶记账，确认这笔账目",11)
+  if(remind) {
+   val summary="${txn.direction} ¥${money(txn.cents)} · ${txn.merchant}"
+   if(txn.status=="待确认")notifyUser(ctx,"噗噗抓到一笔新账目","$summary，请核对",11)
+   else notifyUser(ctx,"已自动记下一笔账目",summary,18)
+  }
   return txn
  }
 
@@ -159,6 +166,51 @@ class Store private constructor(val ctx:Context) {
   val samples=rows("RawEvent").filter { it.optString("status") in listOf("","未识别") && it.optString("id") !in used }.sortedBy { it.optLong("time") }
   val recovered=samples.count { process(it,remind=false)!=null }
   return "已重新解析 ${samples.size} 条未识别样本，找回 $recovered 条。已有账目保持原样。"
+ }
+
+ @Synchronized internal fun recoverAlipayNotices(): Int {
+  if(setting("autoGuard","true")!="true" || setting("notifications","true")!="true" ||
+      !notificationChannelEnabled("com.eg.android.AlipayGphone")) return 0
+  val used=txns().flatMapTo(mutableSetOf()){it.events}
+  return rows("RawEvent").filter {
+   it.optString("status") in listOf("","未识别") && it.optString("id") !in used && alipayNoticeAmount(it)!=null
+  }.sortedBy { it.optLong("time") }.count { process(it,remind=true)!=null }
+ }
+
+ private fun isAlipayDetailForNotice(raw:JSONObject,detail:Txn,notice:Txn):Boolean =
+  raw.optString("source")=="screen" && raw.optString("sender")=="com.eg.android.AlipayGphone" &&
+   detail.direction=="支出" && detail.merchant!="待确认商户" && detail.merchant.isNotBlank() &&
+   notice.source=="自动" && notice.status=="待确认" && notice.merchant=="待确认商户" &&
+   detail.cents==notice.cents && detail.direction==notice.direction && kotlin.math.abs(detail.time-notice.time)<=60_000 &&
+   notice.events.any { event -> db.records().find(event)?.payload?.let(::JSONObject)?.let(::alipayNoticeAmount)!=null }
+
+ @Synchronized internal fun recoverAlipayDetails():Int {
+  if(setting("autoGuard","true")!="true" || setting("screenRecognition","false")!="true" ||
+      !notificationChannelEnabled("com.eg.android.AlipayGphone"))return 0
+  var merged=0
+  rows("RawEvent").filter { it.optString("source")=="screen" && it.optString("sender")=="com.eg.android.AlipayGphone" }.forEach { raw ->
+   val all=txns()
+   val detail=all.singleOrNull { it.events==listOf(raw.getString("id")) && it.source=="自动" && it.status=="待确认" } ?: return@forEach
+   val nearby=all.filter { it.id!=detail.id && it.status!="已忽略" && it.cents==detail.cents && it.direction==detail.direction && kotlin.math.abs(it.time-detail.time)<=180_000 }
+   val notice=nearby.singleOrNull()?.takeIf { isAlipayDetailForNotice(raw,detail,it) } ?: return@forEach
+   val blocked=rows("NoMerge").any { pair ->
+    pair.optString("a") in detail.events && pair.optString("b") in notice.events ||
+     pair.optString("b") in detail.events && pair.optString("a") in notice.events
+   }
+   if(blocked)return@forEach
+   db.runInTransaction {
+    notice.merchant=detail.merchant
+    notice.time=detail.time
+    if(notice.category=="其他")notice.category=detail.category
+    if(notice.account.isBlank())notice.account=detail.account
+    notice.events.addAll(detail.events)
+    put("Txn",notice.id,notice.json())
+    db.records().delete(detail.id)
+    put("RawEvent",raw.getString("id"),raw.put("status","已合并").put("reason","支付宝账单详情补全交易提醒"))
+   }
+   merged++
+  }
+  return merged
  }
 
  fun spent(date:LocalDate)=txns().filter{it.status!="已忽略"&&day(it.time)==date}.sumOf{when(it.direction){"支出"->it.cents;"退款"->-it.cents;else->0L}}

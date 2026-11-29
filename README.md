@@ -2,7 +2,7 @@
 
 一款 Android 个人记账应用，支持手动记账、识别支付通知和银行短信，以及导入账单。你可以按日历查流水、设定预算，并查看收支趋势和分类构成。
 
-[下载 APK](https://github.com/Mayleaves/KongyeLedger/releases/download/v1.0.8/KongyeLedger-v1.0.8.apk) · [更新日志](https://github.com/Mayleaves/KongyeLedger/releases)
+[下载 APK](https://github.com/Mayleaves/KongyeLedger/releases/download/v1.0.14/KongyeLedger-v1.0.14.apk) · [更新日志](https://github.com/Mayleaves/KongyeLedger/releases)
 
 ## 主要功能
 
@@ -13,6 +13,12 @@
 - **预算**　支持按日、周、月、季或年设置预算，并在首页查看今日可用额度。
 - **备份与恢复**　支持本地 JSON 备份与恢复、CSV 导入导出，以及手动 WebDAV 备份与恢复。WebDAV 备份存入服务器上的 `KongyeLedger` 文件夹。
 - **版本更新**　在应用内检查、下载安装包，查看真实下载进度，校验文件和签名后交由系统安装。更新历史保留 GitHub 发布说明和链接。
+
+## 自动记账的运行条件
+
+通知采集需要通知读取权；屏幕识别需要开启无障碍服务，并在付款结果或账单详情显示时读取页面。新捕获的账目会发送普通提醒，缺少商户或存在歧义的账目进入待确认，重复消息会去重。「我的」顶部可直接补查通知栏中仍可读取的今日付款通知。
+
+应用没有常驻守护通知。返回桌面后可由系统绑定的采集服务继续工作，但部分手机的一键清理或强制停止会中断采集。建议允许后台自启动、设为省电无限制，并在最近任务中锁定应用；系统撤销无障碍授权后，需要手动重新开启。退出及权限异常会在监听管理中提示。
 
 ## 安装与构建
 

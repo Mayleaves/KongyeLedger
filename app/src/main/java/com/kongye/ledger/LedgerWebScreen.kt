@@ -124,6 +124,7 @@ internal fun LedgerWebScreen(
     val presentLedger by rememberUpdatedState(onPresented)
     var davInProgress by remember { mutableStateOf(false) }
     var reconnecting by remember { mutableStateOf(false) }
+    var checkingNotifications by remember { mutableStateOf(false) }
     val davSettings = remember(activity) { LedgerDavSettings(activity.applicationContext) }
     val installedVersion = remember(activity) {
         activity.packageManager.getPackageInfo(activity.packageName, 0).versionName.orEmpty()
@@ -414,26 +415,34 @@ internal fun LedgerWebScreen(
         }
     }
     fun checkTodaysNotifications() {
+        if (checkingNotifications) return
         if (store.setting("autoGuard", "true") != "true") {
             result("请先开启自动记账。")
             return
         }
-        if (!PaymentListener.connected || store.setting("notifications", "true") != "true") {
-            retryNotificationListener()
+        if (!notificationAccess(activity)) {
+            openNotificationSettings()
             return
         }
+        if (store.setting("notifications", "true") != "true") store.set("notifications", "true")
+        checkingNotifications = true
+        script("setNotificationCheck(true);")
         scope.launch {
             val message = try {
-                val found = PaymentListener.checkTodaysNotifications(activity)
+                val connected = PaymentListener.connected || PaymentListener.reconnect(activity.applicationContext)
+                val found = if (connected) PaymentListener.checkTodaysNotifications(activity) else null
                 when {
                     found == null -> "通知监听未连接，请重新连接后再试。"
-                    found == 0 -> "通知栏里没有可补记的今日付款通知。"
+                    found == 0 -> "补查完成，没有新增可识别的今日付款通知。"
                     else -> "已处理 $found 条付款通知，可在流水中查看或核对。"
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: RuntimeException) {
                 "读取通知栏失败，请检查通知读取权。"
+            } finally {
+                checkingNotifications = false
+                script("setNotificationCheck(false);")
             }
             result(message)
         }
@@ -502,8 +511,13 @@ internal fun LedgerWebScreen(
                     }
                     "sms" -> requestSmsAccess()
                     "reminders" -> requestReminderAccess()
+                    "dismiss-collector-stop" -> store.dismissCollectorStopNotice()
+                    "background-settings" -> openSettings(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")),
+                        "无法打开应用设置，请手动允许空叶记账后台自启动并设为省电无限制。"
+                    )
                     "battery" -> openSettings(
-                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${activity.packageName}")),
                         "无法打开电池设置，请在系统设置中检查空叶记账的后台限制。"
                     )
                     "export-json" -> exportBackup.launch("空叶记账-${LocalDate.now()}.json")
@@ -670,7 +684,7 @@ private class LedgerWebBridge(
     @JavascriptInterface fun startupFailed() = launch("startup-error")
 
     @JavascriptInterface fun configure(action: String) {
-        if (action in listOf("notification", "notification-retry", "notification-check-today", "screen-recognition", "screen-enable", "screen-pause", "sms", "reminders", "battery")) launch(action)
+        if (action in listOf("notification", "notification-retry", "notification-check-today", "screen-recognition", "screen-enable", "screen-pause", "sms", "reminders", "battery", "background-settings", "dismiss-collector-stop")) launch(action)
     }
     @JavascriptInterface fun importFile(format: String) {
         if (format in listOf("json", "csv", "bills")) launch("import-$format")
@@ -770,7 +784,9 @@ private class LedgerWebBridge(
             .put("listening", statuses.keys().asSequence().any { statuses.getString(it) == "active" })
             .put("channelStatuses", statuses)
             .put("screenRecognition", screenRecognitionStatus(store.ctx))
+            .put("screenRecognitionWanted", store.setting("screenRecognition", "false") == "true")
             .put("screenRecognitionError", store.setting("screenRecognitionError"))
+            .put("collectorStopReason", store.setting("collectorStopReason"))
             .put("permissions", JSONObject()
                 .put("notification", hasNotificationAccess)
                 .put("sms", smsStatus)
@@ -820,7 +836,10 @@ private class LedgerWebBridge(
             settings.optJSONObject("budgetLimits")?.let { limits ->
                 store.setBudgetLimits(BudgetPeriod.entries.associateWith { limits.getLong(it.id) })
             }
-            if (settings.has("autoGuard")) store.set("autoGuard", settings.getBoolean("autoGuard").toString())
+            if (settings.has("autoGuard")) {
+                store.set("autoGuard", settings.getBoolean("autoGuard").toString())
+                LedgerCaptureMonitor.refresh(store.ctx)
+            }
             settings.optJSONObject("channels")?.let { switches ->
                 paymentNotificationChannels.forEach { (key, pkg) ->
                     val enabled = switches.optBoolean(key, store.notificationChannelEnabled(pkg))

@@ -106,6 +106,8 @@ class MainActivity : ComponentActivity() {
                             }
                             if (ledgerStore.setting("onboarded") != "true") ledgerStore.set("onboarded", "true")
                             schedule(applicationContext)
+                            ledgerStore.recoverAlipayNotices()
+                            ledgerStore.recoverAlipayDetails()
                         }
                     }
                     store = opened
@@ -164,6 +166,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshLedger(store: Store) {
+        LedgerCaptureMonitor.refresh(applicationContext)
+        store.updateCollectorStopNotice(eventAt=collectorStopTime(applicationContext))
         if (store.setting("autoGuard", "true") == "true" && store.setting("notifications", "true") == "true") {
             PaymentListener.requestConnection(applicationContext)
         }

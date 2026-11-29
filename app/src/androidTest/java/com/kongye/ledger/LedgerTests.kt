@@ -38,6 +38,19 @@ class LedgerTests:Instrumentation(){
  }
  override fun onStart(){val result=Bundle();try{
  require(targetContext.packageName.endsWith(".qa")) { "Tests must use the isolated QA package" }
+ if (mode == "stop-notice") {
+  verifyStopNotice()
+  result.putString("stream", "PASS: historical stop notice disappears on recovery, stays dismissed across reloads, new stops can alert, and old or paused notices stay hidden")
+  finish(RESULT_OK,result)
+  return
+ }
+ if (mode == "alipay-notice") {
+  verifyAlipayNotice()
+  verifyAlipayDetail()
+  result.putString("stream", "PASS: actual Alipay expense notice, pending review, historical recovery, repeat rejection and non-payment guards")
+  finish(RESULT_OK,result)
+  return
+ }
  if (mode == "apk-update") {
   verifyApkDownload()
   result.putString("stream", "PASS: local update download, integrity rejection, installed signing certificate and installer content URI")
@@ -71,6 +84,18 @@ class LedgerTests:Instrumentation(){
   verifyNotificationListener()
   result.putString("stream", "PASS: Android notification listener reconnected, received a notification and saved it automatically")
   finish(RESULT_OK, result)
+  return
+ }
+ if (mode == "capture-notifications") {
+  verifyCaptureNotifications()
+  result.putString("stream", "PASS: no standing guard notification; new captured payments notify, direct saves notify, and repeated events do not notify again")
+  finish(RESULT_OK,result)
+  return
+ }
+ if (mode == "automatic-screen") {
+  verifyAutomaticScreenCapture()
+  result.putString("stream", "PASS: Android accessibility event triggered OCR and saved a payment automatically, with no direct ingest or manual entry, and repeated viewing did not duplicate it")
+  finish(RESULT_OK,result)
   return
  }
  if (mode == "shopping-payments") {
@@ -549,6 +574,79 @@ class LedgerTests:Instrumentation(){
   check(store.txns().size == 4)
  }
 
+ private fun verifyAlipayNotice() {
+  val store = Store.get(targetContext)
+  store.db.clearAllTables()
+  val pkg = "com.eg.android.AlipayGphone"
+  mapOf("autoGuard" to "true", "notifications" to "true", "channel:$pkg" to "true", "reminders" to "false").forEach(store::set)
+  val time = System.currentTimeMillis()
+  val body = "你有一笔14.00元的支出，点此查看详情。"
+  val raw = JSONObject().put("id", "alipay-old-fixture").put("source", "notification").put("sender", pkg)
+   .put("title", "交易提醒").put("body", body).put("time", time).put("status", "未识别")
+  val parser = LedgerParser(targetContext.assets.open("parser.json").bufferedReader().use { it.readText() })
+  val parsed = parser.parse(raw).transaction ?: error("Actual Alipay notice was not recognized")
+  check(parsed.cents == 1400L && parsed.direction == "支出" && parsed.time == time && parsed.merchant == "待确认商户")
+  listOf("你有一笔0.00元的支出，点此查看详情。", "你有一笔14.001元的支出，点此查看详情。",
+   "你有一笔14.00元的支出待支付，点此查看详情。", "你有一笔14.00元的优惠，点此查看详情。",
+   "你有一笔14.00元的支出，点此查看详情。另有15.00元").forEach {
+   check(parser.parse(JSONObject(raw.toString()).put("body", it)).transaction == null)
+  }
+  check(parser.parse(JSONObject(raw.toString()).put("sender", "com.example.chat")).transaction == null)
+  check(parser.parse(JSONObject(raw.toString()).put("title", "优惠提醒")).transaction == null)
+  check(parser.parse(JSONObject(raw.toString()).put("source", "sms")).transaction == null)
+  store.put("RawEvent", raw.getString("id"), raw)
+  store.set("channel:$pkg", "false")
+  check(store.recoverAlipayNotices() == 0)
+  store.set("channel:$pkg", "true")
+  check(store.recoverAlipayNotices() == 1)
+  val recovered = store.txns().single()
+  check(recovered.cents == 1400L && recovered.status == "待确认" && recovered.events == listOf(raw.getString("id")))
+  check(store.recoverAlipayNotices() == 0 && store.txns().size == 1)
+  val notice = StatusBarNotification(pkg, pkg, 14, null, Process.myUid(), Process.myPid(), 0,
+   Notification.Builder(targetContext, "fixture").setContentTitle("交易提醒").setContentText(body).build(),
+   Process.myUserHandle(), time + 300_000)
+  check(capturePaymentNotification(store, notice))
+  check(!capturePaymentNotification(store, notice))
+  check(store.txns().size == 2 && store.txns().all { it.cents == 1400L && it.status == "待确认" })
+ }
+
+ private fun verifyAlipayDetail() {
+  val store=Store.get(targetContext)
+  val pkg="com.eg.android.AlipayGphone"
+  val now=System.currentTimeMillis()
+  val paid=LocalDate.now().minusDays(1).atTime(23,35,17).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+  store.set("screenRecognition","true")
+  fun notice(key:String,time:Long=paid+16_000)=store.ingest("notification",pkg,"交易提醒","你有一笔14.00元的支出，点此查看详情。",time,key)!!
+  val detail=ScreenPaymentParser.parse(pkg,"账单详情\n测试交易对象\n-14.00\n自动扣款成功\n管理自动扣款\n自动扣款 免密支付\n支付时间\n${LocalDate.now().minusDays(1)} 23:35:17\n付款方式\n建设银行储蓄卡(0000)",now)!!
+  check(detail.cents==1400L && detail.time==paid && detail.merchant=="测试交易对象")
+  store.db.clearAllTables()
+  val original=notice("notice-first")
+  val merged=store.ingest("screen",pkg,"屏幕识别",detail.json().toString(),paid,"detail-first")!!
+  check(merged.id==original.id && store.txns().size==1 && merged.events.size==2)
+  check(merged.merchant==detail.merchant && merged.time==paid && merged.status=="待确认")
+  check(store.recoverAlipayDetails()==0 && store.txns().size==1)
+  store.db.clearAllTables()
+  notice("too-far",paid+61_000)
+  store.ingest("screen",pkg,"屏幕识别",detail.json().toString(),paid,"far-detail")!!
+  check(store.txns().size==2 && store.recoverAlipayDetails()==0)
+  store.db.clearAllTables()
+  notice("ambiguous-1")
+  notice("ambiguous-2",paid+20_000)
+  store.ingest("screen",pkg,"屏幕识别",detail.json().toString(),paid,"ambiguous-detail")!!
+  check(store.txns().size==3 && store.recoverAlipayDetails()==0)
+  store.db.clearAllTables()
+  val historical=notice("old-notice")
+  val raw=JSONObject().put("id","old-screen").put("source","screen").put("sender",pkg)
+   .put("body",detail.json().toString()).put("time",paid).put("status","待确认")
+  val duplicate=Txn(cents=1400,merchant=detail.merchant,category="其他",time=paid,source="自动",status="待确认",events=mutableListOf("old-screen"))
+  store.put("RawEvent","old-screen",raw)
+  store.put("Txn",duplicate.id,duplicate.json())
+  check(store.recoverAlipayDetails()==1)
+  val recovered=store.txns().single()
+  check(recovered.id==historical.id && recovered.merchant==detail.merchant && recovered.time==paid && recovered.events.size==2)
+  check(store.recoverAlipayDetails()==0 && store.rows("RawEvent").size==2)
+ }
+
  private fun verifyNotificationListener() {
   val context = targetContext
   check(notificationAccess(context)) { "Enable notification access for the isolated QA package first" }
@@ -566,12 +664,17 @@ class LedgerTests:Instrumentation(){
   val notificationId = 40241
   try {
    options.forEach(store::set)
+   manager.createNotificationChannel(NotificationChannel(channelId, "账本联调测试", NotificationManager.IMPORTANCE_LOW))
    PaymentListener.requestConnection(context)
    awaitCondition("Android did not connect PaymentListener") { PaymentListener.connected }
    if (Build.VERSION.SDK_INT >= 34) {
     NotificationListenerService.requestUnbind(paymentListenerComponent(context))
     awaitCondition("Android did not disconnect PaymentListener") { !PaymentListener.connected }
     check(notificationAccess(context)) { "The system should keep notification permission while disconnected" }
+    manager.notify(notificationId+1, Notification.Builder(context,channelId).setSmallIcon(R.drawable.ic_launcher)
+     .setContentTitle("支付成功").setContentText("向${merchant}补查支付56.78元").build())
+    awaitCondition("Listener did not reconnect automatically") { PaymentListener.connected }
+    awaitCondition("Notification posted during disconnection was not caught up") { store.txns().any { it.merchant == merchant+"补查" } }
    }
    check(runBlocking { PaymentListener.reconnect(context) }) { "The listener did not reconnect" }
    manager.createNotificationChannel(NotificationChannel(channelId, "账本联调测试", NotificationManager.IMPORTANCE_LOW))
@@ -589,8 +692,9 @@ class LedgerTests:Instrumentation(){
    check(runBlocking { PaymentListener.checkTodaysNotifications(context) } == 0) { "Scanning active notifications must not duplicate a saved payment" }
   } finally {
    manager.cancel(notificationId)
+   manager.cancel(notificationId+1)
    manager.deleteNotificationChannel(channelId)
-   store.txns().filter { it.merchant == merchant }.forEach { item ->
+   store.txns().filter { it.merchant == merchant || it.merchant == merchant+"补查" }.forEach { item ->
     item.events.forEach(store::delete)
     store.delete(item.id)
    }
@@ -598,8 +702,95 @@ class LedgerTests:Instrumentation(){
   }
  }
 
- private fun awaitCondition(message: String, condition: () -> Boolean) {
-  val deadline = SystemClock.elapsedRealtime() + 15_000
+ private fun verifyAutomaticScreenCapture() {
+  val store=Store.get(targetContext)
+  store.db.clearAllTables()
+  mapOf("autoGuard" to "true", "screenRecognition" to "true", "reminders" to "false",
+   "channel:com.eg.android.AlipayGphone" to "true").forEach(store::set)
+  awaitCondition("QA accessibility service must be enabled first") { PaymentScreenService.connected }
+  val paidAt=System.currentTimeMillis()-2_000
+  targetContext.startActivity(Intent().setComponent(android.content.ComponentName(
+   "com.eg.android.AlipayGphone","com.eg.android.AlipayGphone.CaptureFixtureActivity"))
+   .putExtra("paidAt",paidAt).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+  awaitCondition("Payment was not automatically captured from the visible result page",60_000) {
+   store.txns().any { it.cents==1234L && it.merchant=="自动采集测试咖啡" }
+  }
+  val item=store.txns().single()
+  check(item.source=="自动" && item.status=="待确认" && kotlin.math.abs(item.time-paidAt)<1_000)
+  check(store.rows("RawEvent").single().optString("source")=="screen")
+  SystemClock.sleep(6_000)
+  check(store.txns().size==1)
+ }
+
+ private fun verifyStopNotice() {
+  val store=Store.get(targetContext)
+  val keys=listOf("collectorStopAt","collectorStopDismissedAt","collectorStopReason","autoGuard")
+  val previous=keys.associateWith { store.setting(it) }
+  val now=System.currentTimeMillis()
+  try {
+   store.set("autoGuard","true")
+   store.set("collectorStopDismissedAt", "0")
+   store.updateCollectorStopNotice(now-1_000,false,now)
+   check(store.setting("collectorStopReason").isNotBlank())
+   store.updateCollectorStopNotice(now-1_000,true,now)
+   check(store.setting("collectorStopReason").isBlank())
+   store.updateCollectorStopNotice(now-1_000,false,now)
+   check(store.setting("collectorStopReason").isBlank())
+   store.updateCollectorStopNotice(now-500,false,now)
+   check(store.setting("collectorStopReason").isNotBlank())
+   store.dismissCollectorStopNotice()
+   store.updateCollectorStopNotice(now-500,false,now)
+   check(store.setting("collectorStopReason").isBlank())
+   store.updateCollectorStopNotice(now-100,false,now)
+   check(store.setting("collectorStopReason").isNotBlank())
+   store.set("autoGuard","false")
+   store.updateCollectorStopNotice(now-100,false,now)
+   check(store.setting("collectorStopReason").isBlank())
+   store.set("autoGuard","true")
+   store.updateCollectorStopNotice(now-25L*60*60*1000,false,now)
+   check(store.setting("collectorStopReason").isBlank())
+  } finally { previous.forEach(store::set) }
+ }
+
+ private fun verifyCaptureNotifications() {
+  val context=targetContext
+  val store=Store.get(context)
+  val previous=listOf("autoGuard","reminders").associateWith { store.setting(it,"true") }
+  val manager=context.getSystemService(NotificationManager::class.java)
+  val unique="notice-${SystemClock.elapsedRealtime()}"
+  try {
+   store.set("autoGuard","true")
+   store.set("reminders","true")
+   manager.createNotificationChannel(NotificationChannel("legacy-guard-test","legacy",NotificationManager.IMPORTANCE_LOW))
+   manager.notify(21,Notification.Builder(context,"legacy-guard-test").setSmallIcon(R.drawable.ic_launcher).setContentTitle("legacy guard").build())
+   LedgerCaptureMonitor.refresh(context)
+   awaitCondition("Legacy standing notification was not removed") { manager.activeNotifications.none { it.id==21 } }
+   val now=System.currentTimeMillis()
+   val saved=store.ingest("notification","com.tencent.mm","微信支付","向瑞幸支付87.65元",now,unique)!!
+   check(saved.status=="已入账")
+   awaitCondition("A directly saved payment should notify") { manager.activeNotifications.any { it.id==18 } }
+   val firstPost=manager.activeNotifications.single { it.id==18 }.postTime
+   check(store.ingest("notification","com.tencent.mm","微信支付","向瑞幸支付87.65元",now,unique)==null)
+   SystemClock.sleep(300)
+   check(manager.activeNotifications.single { it.id==18 }.postTime==firstPost)
+   val pending=store.ingest("notification","com.eg.android.AlipayGphone","交易提醒","你有一笔14.00元的支出，点此查看详情。",now,unique+"-pending")!!
+   check(pending.status=="待确认")
+   awaitCondition("A pending captured payment should notify") { manager.activeNotifications.any { it.id==11 } }
+   check(manager.activeNotifications.none { it.id==21 })
+  } finally {
+   store.rows("RawEvent").filter { it.optString("key").startsWith(unique) }.forEach { event ->
+    store.txns().filter { event.getString("id") in it.events }.forEach { store.delete(it.id) }
+    store.delete(event.getString("id"))
+   }
+   manager.cancel(18);manager.cancel(11);manager.cancel(21)
+   manager.deleteNotificationChannel("legacy-guard-test")
+   previous.forEach(store::set)
+   LedgerCaptureMonitor.refresh(context)
+  }
+ }
+
+ private fun awaitCondition(message: String, timeout:Long=15_000, condition: () -> Boolean) {
+  val deadline = SystemClock.elapsedRealtime() + timeout
   while (!condition()) {
    check(SystemClock.elapsedRealtime() < deadline) { message }
    SystemClock.sleep(120)

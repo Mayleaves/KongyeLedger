@@ -243,6 +243,14 @@ body[data-style="meditation"] .ent .ico{border-radius:50%}
 .mine-manage span{display:inline-flex;align-items:center;gap:7px;min-width:0;overflow-wrap:anywhere}
 .mine-manage svg{flex:none;color:#c96554}
 .mine-manage:active{background:rgba(255,255,255,.92);transform:scale(.99)}
+.mine-hero-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mine-hero-actions .mine-manage{justify-content:center;padding-inline:8px}
+.mine-hero-actions .mine-check{color:var(--cta);background:rgba(255,255,255,.9)}
+.mine-hero-actions .mine-check svg{color:currentColor}
+.mine-hero-actions .mine-manage:disabled{opacity:.6;cursor:wait}
+.stop-history{align-items:flex-start}
+.stop-history-actions{display:flex;flex-direction:column;gap:6px;flex:none}
+.stop-history-actions .stop-dismiss{border:0;background:transparent;color:inherit;padding:4px;font:inherit;font-size:inherit;cursor:pointer}
 .mine-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 4px;margin-bottom:10px}
 .mine-heading h2{font-size:0.9688rem;font-weight:750}
 .mine-version{font-size:0.75rem;color:var(--muted);font-weight:600}
@@ -1909,7 +1917,10 @@ function renderAutoAndMine(){
         </div>
         <span class="mine-mascot-stamp" aria-hidden="true">${stp('happy',44)}</span>
       </div>
-      <button type="button" class="mine-manage" onclick="openListeningSettings(true)"><span>${ico('sliders',16)}管理监听与权限</span>${ico('chevronRight',16)}</button>
+      <div class="mine-hero-actions">
+        <button type="button" class="mine-manage mine-check" aria-label="补查今日付款通知" onclick="Ledger.configure('notification-check-today')" ${notificationChecking?'disabled':''}><span>${ico('bell',17)}${notificationChecking?'补查中…':'补查通知'}</span></button>
+        <button type="button" class="mine-manage" aria-label="管理监听与权限" onclick="openListeningSettings(true)"><span>${ico('sliders',16)}监听权限</span></button>
+      </div>
     </section>
     <section aria-labelledby="mine-data-title">
       <div class="mine-heading"><h2 id="mine-data-title">账本数据</h2></div>
@@ -1929,7 +1940,7 @@ function renderAutoAndMine(){
   </div>`;
 }
 
-const bundledRelease={tag:'v1.0.8',title:'空叶记账 v1.0.8',notes:'- 检查更新支持应用内下载、真实进度和本机安装，下载后校验完整性和签名。\n- 增加兼容签名格式，保留与旧版本相同的证书。\n- 修复中规中矩、抱抱后悔两种猪猪的脚部形状。'};
+const bundledRelease={tag:'v1.0.14',title:'空叶记账 v1.0.14',notes:'- 将补查通知移到“我的”顶部自动记账卡片，提供直接入口与补查中状态。\n- 历史清理提示在监听恢复后自动消失，支持手动关闭，同一次清理不会反复提示。\n- 保留自动识别、断连重连、通知补查与去重修复，空闲时没有常驻守护通知。'};
 let githubCatalog=null, updateBusy=false, updateError='', updateDownloadState={status:'idle'};
 const versionLabel=version=>version?'v'+version.replace(/^v/,''):'未知版本';
 function openUpdateSheet(tab,refresh=false){
@@ -2063,6 +2074,8 @@ const LISTENING_CHANNELS=[
   ['douyin','抖音付款通知'],['xianyu','闲鱼付款通知'],['alibaba','阿里巴巴 1688 付款通知'],['meituan','美团付款通知']
 ];
 let listenerReconnecting=false;
+var notificationChecking=false;
+function setNotificationCheck(active){notificationChecking=active;if(S.tab==='auto')render();}
 function setListenerReconnect(active){listenerReconnecting=active;if(S.tab==='auto')render();}
 function listenerSummary(){
   if(!S.autoGuard)return '已暂停自动监听';
@@ -2083,7 +2096,8 @@ function listenerWarning(){
     disconnected:listenerReconnecting?'通知监听连接中':'通知监听未连接'
   }[notificationState];
   const smsWarning={permission:'短信待授权',partial:'短信权限不完整'}[listeningState('sms')];
-  return [notificationWarning,smsWarning].filter(Boolean).join(' · ');
+  const screenWarning=S.screenRecognitionWanted?{permission:'屏幕识别权限已关闭',disconnected:'屏幕识别未连接'}[S.screenRecognition]:'';
+  return [notificationWarning,smsWarning,screenWarning].filter(Boolean).join(' · ');
 }
 function renderListeningSettings(){
   const mergeCount=S.txns.filter(t=>t.merged).length;
@@ -2101,13 +2115,11 @@ function renderListeningSettings(){
       </div>
       ${renderListenerRecovery()}
       <div class="card mine-group">${LISTENING_CHANNELS.map(renderListeningChannel).join('')}</div>
-      ${notificationListeningState()==='active'?`<div class="card mine-group" style="margin-top:10px">
-        ${mineRow('bell','补查今日付款通知','扫描通知栏中仍可读取的今日通知',"Ledger.configure('notification-check-today')")}
-      </div>`:''}
       <p class="mine-auto-meta">已合并 ${mergeCount} 笔重复通知 · ${Object.keys(S.rules).length} 条商户规则</p>
     </section>
     <section aria-labelledby="mine-permissions-title">
       <div class="mine-heading"><h2 id="mine-permissions-title">系统权限与后台运行</h2></div>
+      ${S.collectorStopReason?`<div class="channel-recovery stop-history"><span>${esc(S.collectorStopReason)}</span><div class="stop-history-actions"><button class="qbtn" onclick="Ledger.configure('background-settings')">去设置</button><button type="button" class="stop-dismiss" aria-label="关闭此次清理提示" onclick="Ledger.configure('dismiss-collector-stop')">知道了</button></div></div>`:''}
       <div class="card mine-group">${renderLedgerPermissions()}</div>
     </section>
   </div>`;
@@ -2132,7 +2144,8 @@ function renderLedgerPermissions(){
     mineRow('bell','通知读取权',notification?'已授权':'未授权，无法监听付款通知',"Ledger.configure('notification')",'',!notification),
     mineRow('message','短信权限',sms==='active'?'已授权':sms==='partial'?'短信权限不完整，点击授权':'未授权，无法读取银行动账短信',"Ledger.configure('sms')",'',sms!=='active'),
     mineRow('cal','记账提醒',reminderStatus,"Ledger.configure('reminders')","sand",reminders!=='active'),
-    mineRow('battery','后台运行',battery?'已设为不限制':'电池优化开启，后台监听可能中断',"Ledger.configure('battery')","mint",!battery)
+    mineRow('battery','电池优化',battery?'已获电池优化豁免':'电池优化开启，后台监听可能中断',"Ledger.configure('battery')","mint",!battery),
+    mineRow('sliders','后台与自启动','允许后台自启动、省电无限制，并在最近任务中锁定应用',"Ledger.configure('background-settings')")
   ].join('');
 }
 function listeningState(channel){

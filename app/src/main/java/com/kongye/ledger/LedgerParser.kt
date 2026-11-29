@@ -13,6 +13,17 @@ private val income = Regex("收款到账|收款成功|收款金额|到账金额|
 private val outcomeWord = Regex("支出|扣款|消费|付款|支付|实付")
 private val unrelatedAmount = Regex("(?:可用余额|账户余额|余额|优惠|手续费|订单原价|原价|原金额|优惠券)\\s*[：:为]?\\s*(?:人民币|RMB)?\\s*$", RegexOption.IGNORE_CASE)
 private val paymentNumber = """((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?)(?![0-9.]|,[0-9])"""
+private val alipayExpenseNotice = Regex("""^(?:你|您)有一笔\s*$paymentNumber\s*元的支出[，,]\s*点此查看详情[。.]?$""")
+
+internal fun alipayNoticeAmount(raw: JSONObject): Long? {
+    if (raw.optString("source") != "notification" ||
+        raw.optString("sender") != "com.eg.android.AlipayGphone" ||
+        raw.optString("title").trim() != "交易提醒") return null
+    val body = raw.optString("body").ifBlank { raw.optString("text") }.trim()
+    val amount = alipayExpenseNotice.matchEntire(body)?.groupValues?.get(1) ?: return null
+    return runCatching { cents(amount) }.getOrNull()?.takeIf { it > 0 }
+}
+
 private val shoppingAmount = Regex(
     """(?:实付(?:款项|款)?(?:金额)?|支付金额|付款金额|交易金额)[：:为\s]*(?:人民币|RMB)?\s*[¥￥]?\s*$paymentNumber"""
 )
@@ -75,7 +86,7 @@ internal class LedgerParser(text: String) {
                 if (template != null && template.senders.isNotEmpty()) amounts(template.amount)
                 else emptyList()
             }.ifEmpty { amounts(shoppingCurrency) }
-        } else amounts(requireNotNull(template).amount)
+        } else amounts(requireNotNull(template).amount).ifEmpty { listOfNotNull(alipayNoticeAmount(raw)) }
         if (matches.isEmpty()) return ParseResult(null, "找不到明确的交易金额")
         if (matches.size > 1) return ParseResult(null, "出现多个交易金额，请核对原文")
         val namedMerchant = (template?.merchant?.find(text)?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
