@@ -46,6 +46,7 @@ class PaymentScreenService : AccessibilityService() {
     private var stopped = false
     private var scanScheduled = false
     private var scanDue = 0L
+    private val captureKeys = ScreenCaptureKeys()
     // Some payment WebViews omit accessibility events when restored from the background.
     // Keep checking the foreground package; readPayment never captures other apps or a locked screen.
     private val scan = Runnable {
@@ -83,6 +84,7 @@ class PaymentScreenService : AccessibilityService() {
             android.util.Log.d("LedgerScreen", "Active window not available")
             return null
         }
+        captureKeys.observePackage(pkg)
         return pkg.takeIf { it in paymentNotificationChannels.values && store.notificationChannelEnabled(it) }
     }
 
@@ -138,14 +140,16 @@ class PaymentScreenService : AccessibilityService() {
                             val lines = text.textBlocks.flatMap { it.lines }
                                 .sortedWith(compareBy({ it.boundingBox?.top ?: 0 }, { it.boundingBox?.left ?: 0 }))
                                 .joinToString("\n") { it.text }
-                            val payment = ScreenPaymentParser.parse(pkg, lines, capturedAt)
-                            android.util.Log.d("LedgerScreen", if (payment == null) "No unambiguous payment on screen" else "Payment recognized")
-                            if (payment != null) worker.execute {
+                            val payments = ScreenPaymentParser.parsePayments(pkg, lines, capturedAt)
+                            val keyedPayments = captureKeys.forPayments(pkg,payments)
+                            android.util.Log.d("LedgerScreen", if (payments.isEmpty()) "No unambiguous payment on screen" else "Payment recognized")
+                            if (payments.isNotEmpty()) worker.execute {
                                 val store = Store.get(this@PaymentScreenService)
                                 if (maySaveCapture(pkg)) {
-                                    val key = listOf(pkg, payment.merchant, payment.cents, payment.time / 60_000).joinToString("|")
+                                  keyedPayments.forEach { (payment,key) ->
                                     runCatching { store.ingest("screen", pkg, "屏幕识别", payment.json().toString(), payment.time, key) }
                                         .onFailure { android.util.Log.w("LedgerCapture", "Screen payment could not be saved") }
+                                  }
                                 }
                             }
                         }

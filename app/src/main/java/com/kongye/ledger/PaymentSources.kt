@@ -7,14 +7,18 @@ internal val paymentNotificationChannels = mapOf(
     "douyin" to "com.ss.android.ugc.aweme",
     "xianyu" to "com.taobao.idlefish",
     "alibaba" to "com.alibaba.wireless",
-    "meituan" to "com.sankuai.meituan"
+    "meituan" to "com.sankuai.meituan",
+    "jd" to "com.jingdong.app.mall",
+    "taobao" to "com.taobao.taobao"
 )
 
 internal val shoppingPaymentApps = mapOf(
     paymentNotificationChannels.getValue("douyin") to "抖音",
     paymentNotificationChannels.getValue("xianyu") to "闲鱼",
     paymentNotificationChannels.getValue("alibaba") to "阿里巴巴",
-    paymentNotificationChannels.getValue("meituan") to "美团"
+    paymentNotificationChannels.getValue("meituan") to "美团",
+    paymentNotificationChannels.getValue("jd") to "京东",
+    paymentNotificationChannels.getValue("taobao") to "淘宝"
 )
 
 private val completedOrderPayment = Regex(

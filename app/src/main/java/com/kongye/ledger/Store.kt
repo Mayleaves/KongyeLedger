@@ -107,7 +107,7 @@ class Store private constructor(val ctx:Context) {
   val txn=result.transaction
   if(txn==null){record("未识别",result.reason);return null}
   val all=txns()
-  txn.category=if(txn.direction in listOf("收入","退款")) "收入"
+  txn.category=if(txn.direction=="收入" && txn.category=="红包") "红包" else if(txn.direction in listOf("收入","退款")) "收入"
       else classify(txn.merchant).takeUnless { it=="其他" } ?: txn.category
   val similar=all.filter { it.status!="已忽略" && it.cents==txn.cents && it.direction==txn.direction &&
       kotlin.math.abs(it.time-txn.time)<=180000 }
@@ -129,22 +129,25 @@ class Store private constructor(val ctx:Context) {
    val sameMerchant=!txnMerchantUnknown && !candidateMerchantUnknown &&
        (txn.merchant.contains(candidate.merchant,true)||candidate.merchant.contains(txn.merchant,true))
    val alipayDetail=isAlipayDetailForNotice(raw,txn,candidate)
+   val wechatDetail=sameMerchant && isWechatCardDetail(raw,txn,candidate)
    val blocked=forbidden.any { pair -> (pair.optString("a")==id && pair.optString("b") in candidate.events) ||
        (pair.optString("b")==id && pair.optString("a") in candidate.events) }
-   candidate.source=="自动" && !blocked && !sameOrigin && !conflictingSerial && !conflictingAccount &&
-       (alipayDetail || sameSerial || differentSource && (sameAccount && (sameMerchant || txnMerchantUnknown || candidateMerchantUnknown) || sameMerchant))
+   candidate.source=="自动" && !blocked && (!sameOrigin || wechatDetail) && !conflictingSerial && !conflictingAccount &&
+       (wechatDetail || alipayDetail || sameSerial || differentSource && (sameAccount && (sameMerchant || txnMerchantUnknown || candidateMerchantUnknown) || sameMerchant))
   }
   val existing=matches.singleOrNull()?.takeIf { similar.size==1 }
   if(existing!=null && remind){
    val alipayDetail=isAlipayDetailForNotice(raw,txn,existing)
+   val wechatPair=isWechatCardDetail(raw,txn,existing)
+   val wechatDetail=wechatPair && JSONObject(raw.getString("body")).optString("kind")=="checkout"
    existing.events.add(id)
-   if(txn.merchant!="待确认商户" && (existing.merchant=="待确认商户" || txn.merchant.length>existing.merchant.length)){
+   if((!wechatPair || wechatDetail) && txn.merchant!="待确认商户" && (wechatDetail || existing.merchant=="待确认商户" || txn.merchant.length>existing.merchant.length)){
     existing.merchant=txn.merchant
     if(existing.category=="其他") existing.category=txn.category
    }
    if(existing.account.isBlank())existing.account=txn.account
    if(existing.serial.isBlank())existing.serial=txn.serial
-   if(alipayDetail)existing.time=txn.time
+   if(alipayDetail || wechatDetail)existing.time=txn.time
    put("Txn",existing.id,existing.json())
    record("已合并",if(alipayDetail)"支付宝账单详情补全交易提醒" else "金额、时间及商户或账户吻合")
    return existing
@@ -161,6 +164,20 @@ class Store private constructor(val ctx:Context) {
   return txn
  }
 
+ private fun isWechatCardDetail(raw:JSONObject,txn:Txn,candidate:Txn):Boolean {
+  if(raw.optString("source")!="screen" || raw.optString("sender")!="com.tencent.mm" ||
+      txn.time/60_000!=candidate.time/60_000)return false
+  val detail=runCatching { JSONObject(raw.getString("body")) }.getOrNull() ?: return false
+  if(!detail.optBoolean("timeExplicit") || detail.optString("kind") !in listOf("checkout","wechat-card"))return false
+  val previous=candidate.events.mapNotNull { db.records().find(it)?.payload?.let(::JSONObject) }
+   .filter { it.optString("source")=="screen" && it.optString("sender")=="com.tencent.mm" }
+   .mapNotNull { runCatching { JSONObject(it.getString("body")) }.getOrNull() }
+  if(previous.any { it.optString("kind")==detail.optString("kind") })return false
+  return previous.any {
+   it.optBoolean("timeExplicit") && setOf(it.optString("kind"),detail.optString("kind"))==setOf("checkout","wechat-card")
+  }
+ }
+
  @Synchronized fun reparse():String {
   val used=txns().flatMapTo(mutableSetOf()){it.events}
   val samples=rows("RawEvent").filter { it.optString("status") in listOf("","未识别") && it.optString("id") !in used }.sortedBy { it.optLong("time") }
@@ -173,7 +190,8 @@ class Store private constructor(val ctx:Context) {
       !notificationChannelEnabled("com.eg.android.AlipayGphone")) return 0
   val used=txns().flatMapTo(mutableSetOf()){it.events}
   return rows("RawEvent").filter {
-   it.optString("status") in listOf("","未识别") && it.optString("id") !in used && alipayNoticeAmount(it)!=null
+   it.optString("status") in listOf("","未识别") && it.optString("id") !in used &&
+    (alipayNoticeAmount(it)!=null || alipayRefundNoticeAmount(it)!=null || alipayDebitNotice(it)!=null)
   }.sortedBy { it.optLong("time") }.count { process(it,remind=true)!=null }
  }
 

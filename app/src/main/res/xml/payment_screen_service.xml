@@ -5,4 +5,4 @@
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
     android:description="@string/payment_screen_description"
-    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.ss.android.ugc.aweme,com.taobao.idlefish,com.alibaba.wireless,com.unionpay,com.sankuai.meituan" />
+    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.ss.android.ugc.aweme,com.taobao.idlefish,com.alibaba.wireless,com.unionpay,com.sankuai.meituan,com.jingdong.app.mall,com.taobao.taobao" />

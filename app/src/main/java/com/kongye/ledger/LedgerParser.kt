@@ -13,7 +13,33 @@ private val income = Regex("收款到账|收款成功|收款金额|到账金额|
 private val outcomeWord = Regex("支出|扣款|消费|付款|支付|实付")
 private val unrelatedAmount = Regex("(?:可用余额|账户余额|余额|优惠|手续费|订单原价|原价|原金额|优惠券)\\s*[：:为]?\\s*(?:人民币|RMB)?\\s*$", RegexOption.IGNORE_CASE)
 private val paymentNumber = """((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?)(?![0-9.]|,[0-9])"""
-private val alipayExpenseNotice = Regex("""^(?:你|您)有一笔\s*$paymentNumber\s*元的支出[，,]\s*点此查看详情[。.]?$""")
+// These actions carry no transaction value. Keep the transaction clause anchored,
+// while allowing the same details/points suffix for expense, refund and auto-debit.
+private val alipayNoticeTail = """(?:[，,]\s*(?:点(?:此|击)查看(?:账单)?详情|点(?:此|击)领取\s*\d+\s*个支付宝积分))?[。.!！>〉》\s]*"""
+private val alipayExpenseNotice = Regex("""^(?:你|您)有一笔\s*$paymentNumber\s*元(?:的)?支出$alipayNoticeTail$""")
+private val alipayRefundNotice = Regex("""^(?:你|您)收到一笔\s*$paymentNumber\s*元(?:的)?退款$alipayNoticeTail$""")
+private val alipayAutomaticDebit = Regex("""^(?:你|您)在([^，,。；;\n]{2,80}?)有一笔\s*$paymentNumber\s*元的(?:免密\s*[/／]\s*自动扣款|免密|自动扣款)支付$alipayNoticeTail$""")
+
+internal data class AlipayDebitNotice(val cents:Long,val merchant:String)
+
+internal fun alipayDebitNotice(raw:JSONObject):AlipayDebitNotice? {
+    if(raw.optString("source")!="notification" || raw.optString("sender")!="com.eg.android.AlipayGphone" ||
+        raw.optString("title").trim()!="交易提醒")return null
+    val body=raw.optString("body").ifBlank { raw.optString("text") }.trim()
+    val match=alipayAutomaticDebit.matchEntire(body) ?: return null
+    val merchant=match.groupValues[1].trim()
+    if(merchant.endsWith("将"))return null
+    val amount=runCatching { cents(match.groupValues[2]) }.getOrNull()?.takeIf { it>0 } ?: return null
+    return AlipayDebitNotice(amount,merchant)
+}
+
+internal fun alipayRefundNoticeAmount(raw: JSONObject): Long? {
+    if (raw.optString("source") != "notification" || raw.optString("sender") != "com.eg.android.AlipayGphone" ||
+        raw.optString("title").trim() != "退款提醒") return null
+    val body=raw.optString("body").ifBlank { raw.optString("text") }.trim()
+    val value=alipayRefundNotice.matchEntire(body)?.groupValues?.get(1) ?: return null
+    return runCatching { cents(value) }.getOrNull()?.takeIf { it > 0 }
+}
 
 internal fun alipayNoticeAmount(raw: JSONObject): Long? {
     if (raw.optString("source") != "notification" ||
@@ -64,6 +90,21 @@ internal class LedgerParser(text: String) {
         val text = lines.joinToString("\n").take(2000)
         if (nonPayment.containsMatchIn(text)) return ParseResult(null, "验证码或交易未完成")
         val sender = raw.optString("sender")
+        val alipayDebit=alipayDebitNotice(raw)
+        val body=raw.optString("body").ifBlank { raw.optString("text") }.ifBlank { text }
+        val alipayNotification=raw.optString("source")=="notification" && sender=="com.eg.android.AlipayGphone"
+        val title=raw.optString("title").trim()
+        if(alipayNotification && (title.startsWith("小荷包") || title=="进度提醒" && body.contains("提现")))
+            return ParseResult(null,"共享资金动态或提现进度不作为本人收入支出")
+        if(alipayNotification &&
+            (title=="交易提醒" && Regex("""^(?:你|您)有一笔""").containsMatchIn(body) && alipayNoticeAmount(raw)==null ||
+             title=="退款提醒" && Regex("""^(?:你|您)收到一笔""").containsMatchIn(body) && alipayRefundNoticeAmount(raw)==null))
+            return ParseResult(null,"交易通知的金额或状态不明确")
+        if(raw.optString("source")=="notification" && sender=="com.eg.android.AlipayGphone" &&
+            raw.optString("title").trim()=="交易提醒" && Regex("""^(?:你|您)在.+有一笔""").containsMatchIn(body) &&
+            (body.contains("免密") || body.contains("自动扣款")) && alipayDebit==null) {
+            return ParseResult(null,"自动扣款通知的金额或交易状态不明确")
+        }
         val shoppingApp = shoppingPaymentApps[sender]?.takeIf { raw.optString("source") == "notification" }
         if (shoppingApp != null && !isShoppingPayment(text)) return ParseResult(null, "订单尚未确认付款")
         val eligible = templates.filter {
@@ -81,19 +122,18 @@ internal class LedgerParser(text: String) {
             if (shoppingApp != null && orderWithCurrency.containsMatchIn(lead)) return@mapNotNull null
             runCatching { cents(group.value) }.getOrNull()?.takeIf { it > 0 }
         }.distinct().take(2).toList()
-        val matches = if (shoppingApp != null) {
+        val matches = if(alipayDebit!=null) listOf(alipayDebit.cents) else if (shoppingApp != null) {
             amounts(shoppingAmount).ifEmpty {
                 if (template != null && template.senders.isNotEmpty()) amounts(template.amount)
                 else emptyList()
             }.ifEmpty { amounts(shoppingCurrency) }
-        } else amounts(requireNotNull(template).amount).ifEmpty { listOfNotNull(alipayNoticeAmount(raw)) }
+        } else amounts(requireNotNull(template).amount).ifEmpty { listOfNotNull(alipayNoticeAmount(raw) ?: alipayRefundNoticeAmount(raw)) }
         if (matches.isEmpty()) return ParseResult(null, "找不到明确的交易金额")
         if (matches.size > 1) return ParseResult(null, "出现多个交易金额，请核对原文")
-        val namedMerchant = (template?.merchant?.find(text)?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
+        val namedMerchant = (alipayDebit?.merchant ?: template?.merchant?.find(text)?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
             ?: shoppingMerchant.find(text)?.groupValues?.get(1)?.takeIf { shoppingApp != null })?.trim().orEmpty()
         val merchant = namedMerchant.ifBlank { shoppingApp ?: "待确认商户" }
         val merchantUnknown = merchant == "待确认商户" || merchant == shoppingApp && namedMerchant.isBlank()
-        val body = raw.optString("body").ifBlank { raw.optString("text") }.ifBlank { text }
         val direction = when {
             shoppingApp != null -> "支出"
             text.contains("退款") -> "退款"

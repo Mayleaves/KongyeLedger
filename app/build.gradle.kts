@@ -9,8 +9,8 @@ android {
         applicationId = "com.kongye.ledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 57
-        versionName = "1.0.18"
+        versionCode = 62
+        versionName = "1.0.23"
         testInstrumentationRunner = "com.kongye.ledger.LedgerTests"
     }
     signingConfigs.getByName("debug") {

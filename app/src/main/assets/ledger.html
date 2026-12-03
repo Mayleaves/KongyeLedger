@@ -865,7 +865,7 @@ const arg=v=>esc(JSON.stringify(v));
 const DEF = {
   tab:'home', calSub:'cal', statsSub:'overview',
   firstMetDate:TODAY, budgetLimits:{day:0,week:0,month:300000,quarter:0,year:0}, budgetSpent:{}, autoGuard:true,
-  channels:{wechat:true,alipay:true,sms:true,unionpay:false,douyin:true,xianyu:true,alibaba:true,meituan:true},
+  channels:{wechat:true,alipay:true,sms:true,unionpay:false,douyin:true,xianyu:true,alibaba:true,meituan:true,jd:true,taobao:true},
   q:'', datePreset:'all', dateFrom:MONTH+'-01', dateTo:TODAY, dirFilter:'全部', catFilter:'全部种类',
   calMonth:MONTH, selDay:TDAY, trendSeries:['out','inc','net'], trendPeriod:'day', trendSelected:null,
   trendFrom:MONTH+'-01', trendTo:TODAY, trendCategories:{'收入':[],'支出':[]}, postedOnly:false, donutMode:'支出', worthMood:'happy',
@@ -1207,9 +1207,9 @@ function renderRow(t){
     <div class="m">
       <b><span>${esc(t.merchant)}</span>
         ${t.status==='待确认'?'<i class="tag" style="font-style:normal">待确认</i>':''}
-        ${t.merged?'<i class="tag merge" style="font-style:normal">已合并短信</i>':(t.auto?'<i class="tag auto" style="font-style:normal">自动</i>':'')}
+        ${t.merged?'<i class="tag merge" style="font-style:normal">已合并</i>':(t.auto?'<i class="tag auto" style="font-style:normal">自动</i>':'')}
       </b>
-      <span>${t.date.slice(5)} ${esc(t.time)} · ${esc(t.category)} · ${esc(t.source)}${t.note?' · '+esc(t.note):''}</span>
+      <span>${t.date.slice(5)} ${esc(t.time)} · ${t.dir==='退款'?'退款':esc(t.category)} · ${esc(t.source)}${t.note?' · '+esc(t.note):''}</span>
     </div>
     <em class="num ${isIn?'in':''}">${isIn?'+':'-'}¥${fmt(t.cents)}</em>
   </div>`;
@@ -1354,7 +1354,7 @@ function updateFlowSearch(value){
 function renderFlowResults(){
   const list = getFilteredTxns();
   let sumOut=0, sumIn=0;
-  list.forEach(t=>{ if(t.dir==='支出') sumOut+=t.cents; else if(t.dir==='收入'||t.dir==='退款') sumIn+=t.cents; });
+  list.forEach(t=>{ if(t.dir==='支出') sumOut+=t.cents; else if(t.dir==='退款') sumOut-=t.cents; else if(t.dir==='收入') sumIn+=t.cents; });
   const dates = [...new Set(list.map(t=>t.date))].sort((a,b)=>b.localeCompare(a));
   const filters=flowSelection();
 
@@ -1953,7 +1953,7 @@ function renderAutoAndMine(){
   </div>`;
 }
 
-const bundledRelease={tag:'v1.0.18',title:'空叶记账 v1.0.18',notes:'- “最近任务中隐藏”改用划线眼睛图标，保持原配色和开关行为。\n- 监听与权限按自动采集、权限与提醒、后台与显示三组管理，支付应用渠道可展开选择。'};
+const bundledRelease={tag:'v1.0.23',title:'空叶记账 v1.0.23',notes:'- 支付宝支出、退款和免密扣款统一兼容查看详情或领取积分的附加文字，积分不计入交易金额。\n- 小荷包共享资金动态不重复记为个人支出，提现进度不误记为收入。\n- 旧的同类未识别通知由软件自动重新解析，并保留原通知时间。'};
 let githubCatalog=null, updateBusy=false, updateError='', updateDownloadState={status:'idle'};
 const versionLabel=version=>version?'v'+version.replace(/^v/,''):'未知版本';
 function openUpdateSheet(tab,refresh=false){
@@ -2084,7 +2084,7 @@ function renderUpdateBody(){
 const LISTENING_CHANNELS=[
   ['wechat','微信支付通知'],['alipay','支付宝通知'],
   ['sms','银行动账短信'],['unionpay','云闪付通知'],
-  ['douyin','抖音付款通知'],['xianyu','闲鱼付款通知'],['alibaba','阿里巴巴 1688 付款通知'],['meituan','美团付款通知']
+  ['douyin','抖音付款通知'],['xianyu','闲鱼付款通知'],['alibaba','阿里巴巴 1688 付款通知'],['meituan','美团付款通知'],['jd','京东付款通知'],['taobao','淘宝付款通知']
 ];
 let listenerReconnecting=false;
 var notificationChecking=false;
@@ -2233,7 +2233,7 @@ function openScreenRecognitionSheet(){
   const active=S.screenRecognition==='active';
   document.getElementById('sheet-root').innerHTML=`<div class="mask" onclick="if(event.target===this)closeSheet()"><section class="sheet screen-consent" role="dialog" aria-modal="true" aria-labelledby="screen-consent-title">
     <div class="backup-heading"><h3 id="screen-consent-title">屏幕识别</h3><button class="ibtn" aria-label="关闭屏幕识别说明" onclick="closeSheet()">×</button></div>
-    <div class="screen-consent-intro"><span class="action-icon" aria-hidden="true">${ico('search',26)}</span><div><b>${active?'正在帮你留意付款结果':'付款后，帮你整理账目'}</b><p>补充识别应用内的付款结果和微信支付卡片</p></div></div>
+    <div class="screen-consent-intro"><span class="action-icon" aria-hidden="true">${ico('search',26)}</span><div><b>${active?'正在帮你留意付款结果':'付款后，帮你整理账目'}</b><p>识别付款结果、淘宝已付订单和支付宝红包到账页</p></div></div>
     <ul class="screen-consent-list"><li><i>01</i><span>仅在支持的支付应用前台读取屏幕，识别明确的付款结果。</span></li><li><i>02</i><span>识别在本机完成，屏幕图片仅在内存中处理，不保存图片。</span></li><li><i>03</i><span>识别出的账目放入<b>待确认</b>，由你核对后入账。</span></li></ul>
     <p class="screen-consent-next">${active?'可随时通过页面上的开关暂停识别。':'下一步：在系统无障碍设置中，手动开启 <b>#空叶记账</b>。'}</p>
     <div class="screen-consent-actions"><button class="cta-btn ghost" onclick="closeSheet()">${active?'关闭':'暂不开启'}</button><button class="cta-btn" onclick="closeSheet();Ledger.configure('screen-enable')">${active?'查看系统权限':'去开启'}</button></div>
@@ -2746,8 +2746,8 @@ function openEditSheet(id,keepDraft=false){
   if(!keepDraft){editCategory=t.category;editDate=t.date;editTime=t.time;}
   const cats = [...new Set([...entryCategories(t.dir),t.category])];
   document.getElementById('sheet-root').innerHTML = `<div class="mask" onclick="if(event.target===this)closeSheet()"><div class="sheet">
-    <div class="backup-heading"><h3>${t.status==='待确认'?'噗噗抓到新账单，请确认分类':'账单详情与编辑'}</h3><button type="button" class="ibtn" aria-label="关闭详情" onclick="closeSheet()">×</button></div>
-    <div class="num" style="font-size:2.125rem;font-weight:800;text-align:center;margin:10px 0 14px;color:${t.dir==='收入'?'var(--green)':'var(--ink)'}">${t.dir==='收入'?'+':'-'}¥${fmt(t.cents)}</div>
+    <div class="backup-heading"><h3>${t.dir==='退款'?'退款详情与确认':t.status==='待确认'?'噗噗抓到新账单，请确认分类':'账单详情与编辑'}</h3><button type="button" class="ibtn" aria-label="关闭详情" onclick="closeSheet()">×</button></div>
+    <div class="num" style="font-size:2.125rem;font-weight:800;text-align:center;margin:10px 0 14px;color:${t.dir==='收入'||t.dir==='退款'?'var(--green)':'var(--ink)'}">${t.dir==='收入'||t.dir==='退款'?'+':'-'}¥${fmt(t.cents)}</div>
     <div class="card" style="padding:4px 16px">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:11px 0;border-bottom:1px solid var(--div);font-size:0.8438rem">
         <span style="color:var(--muted)">商户名称</span>

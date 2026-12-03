@@ -38,6 +38,73 @@ class LedgerTests:Instrumentation(){
  }
  override fun onStart(){val result=Bundle();try{
  require(targetContext.packageName.endsWith(".qa")) { "Tests must use the isolated QA package" }
+ if(mode=="alipay-expense-points") {
+  verifyAlipayExpensePoints()
+  result.putString("stream","PASS: Alipay expense/details/points suffixes, original amount and time, automatic historical recovery, same notification deduplication, distinct payments, shared pocket and withdrawal exclusions")
+  finish(RESULT_OK,result)
+  return
+ }
+ if(mode=="alipay-redpacket") {
+  verifyAlipayRedPacket()
+  result.putString("stream","PASS: received Alipay red packet is income in red-packet category, gratitude prices excluded, unclaimed/ambiguous pages rejected and repeat reads deduplicated")
+  finish(RESULT_OK,result)
+  return
+ }
+ if(mode=="taobao-order") {
+  verifyTaobaoOrder()
+  result.putString("stream","PASS: Taobao paid order uses actual paid amount, payment time and transaction number; unpaid and ambiguous pages are rejected and repeated captures deduplicate")
+  finish(RESULT_OK,result)
+  return
+ }
+ if(mode=="alipay-debit") {
+  verifyAlipayDebit()
+  result.putString("stream","PASS: Alipay automatic debit notice, merchant, points exclusion, historical recovery, deduplication and incomplete/ambiguous rejection")
+  finish(RESULT_OK,result)
+  return
+ }
+ if(mode=="alipay-debit-prepare") {
+  check(Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
+  val store=Store.get(targetContext)
+  store.db.clearAllTables()
+  mapOf("autoGuard" to "true","notifications" to "true","screenRecognition" to "false","reminders" to "true",
+   "channel:com.eg.android.AlipayGphone" to "true","parserRules" to "").forEach(store::set)
+  result.putString("stream","PASS: isolated notification listener test prepared")
+  finish(RESULT_OK,result)
+  return
+ }
+ if(mode=="alipay-refund") {
+  verifyAlipayRefund()
+  result.putString("stream","PASS: actual Alipay refund notice, refund direction, historical automatic recovery, duplicate rejection, net expense and non-refund guards")
+  finish(RESULT_OK,result)
+  return
+ }
+ if(mode=="wechat-replay" || mode=="wechat-replay-prepare") {
+  check(Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone")) { "Screenshot replay is emulator-only" }
+  val store=Store.get(targetContext)
+  store.db.clearAllTables()
+  mapOf("autoGuard" to "true","screenRecognition" to "true","reminders" to "true","channel:com.tencent.mm" to "true").forEach(store::set)
+  if(mode=="wechat-replay-prepare") {
+   result.putString("stream","PASS: isolated emulator replay storage and capture settings prepared")
+   finish(RESULT_OK,result)
+   return
+  }
+  awaitCondition("QA screen service was not connected") { PaymentScreenService.connected }
+  targetContext.startActivity(Intent().setComponent(android.content.ComponentName("com.tencent.mm","com.tencent.mm.WechatReplayActivity"))
+   .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+  awaitCondition("Screenshot replay was not automatically captured",60_000) { store.txns().any { it.cents==5400L } }
+  check(store.txns().size==1)
+  val item=store.txns().single()
+  check(item.source=="自动" && item.status=="待确认" && item.events.size==1)
+  check(store.rows("RawEvent").single().optString("source")=="screen")
+  val manager=targetContext.getSystemService(NotificationManager::class.java)
+  awaitCondition("Capture did not send the pending transaction notification") { manager.activeNotifications.any { it.id==11 } }
+  SystemClock.sleep(6_000)
+  check(store.txns().size==1)
+  java.io.File(targetContext.getExternalFilesDir(null),"replay-result.json").writeText(item.json().toString())
+  result.putString("stream","PASS: screenshot replay triggered accessibility capture, OCR, automatic pending transaction and notification; repeated reads did not duplicate it")
+  finish(RESULT_OK,result)
+  return
+ }
  if (mode == "recent-tasks") {
   verifyRecentTasks()
   result.putString("stream", "PASS: recent-task exclusion toggles, persists through a reopened settings instance, restores task visibility, and preserves the bookkeeping switch")
@@ -77,8 +144,8 @@ class LedgerTests:Instrumentation(){
    val lines = text.textBlocks.flatMap { it.lines }
     .sortedWith(compareBy({it.boundingBox?.top ?: 0},{it.boundingBox?.left ?: 0})).joinToString("\n") { it.text }
    java.io.File(directory,"screen-ocr.txt").writeText(lines)
-   val payment = ScreenPaymentParser.parse(requireNotNull(screenPackage),lines,screenshotNow ?: System.currentTimeMillis())
-    ?: error("Screenshot payment not recognized")
+   val payments = ScreenPaymentParser.parsePayments(requireNotNull(screenPackage),lines,screenshotNow ?: System.currentTimeMillis())
+   val payment = payments.singleOrNull { it.cents == expectedCents } ?: error("Screenshot payment not recognized")
    check(payment.cents == expectedCents) { "Screenshot payment amount mismatch" }
    java.io.File(directory,"screen-result.json").writeText(payment.json().toString())
    result.putString("stream", "PASS: captured screenshot recognized with the expected payment amount")
@@ -482,6 +549,20 @@ class LedgerTests:Instrumentation(){
   check(ScreenPaymentParser.parse(pkg, "微信支付\n美团\n使用零钱支付\n￥34.40", now) == null)
   check(ScreenPaymentParser.parse(pkg, "微信支付\n昨天\n10:26\n美团\n使用零钱支付\n￥34.40", now) == null)
   check(ScreenPaymentParser.parse(pkg, card + "\n支付成功\n￥10.00", now) == null)
+  val multiple = "微信支付\n测试停车场\n使用零钱支付\n￥4.00\n账单详情\n10:26\n测试小店\n使用零钱支付\n￥54.00\n交易状态\n支付成功，对方已收款\n查看交易详情"
+  val visible = ScreenPaymentParser.parsePayments(pkg,multiple,now)
+  check(visible.size == 1 && visible.single().cents == 5400L && visible.single().merchant == "测试小店")
+  check(visible.single().time == today.atTime(10,26).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli())
+  val dated = multiple.replace("测试停车场", "09:10\n测试停车场")
+  check(ScreenPaymentParser.parsePayments(pkg,dated,now).map { it.cents } == listOf(400L,5400L))
+  check(ScreenPaymentParser.parsePayments(pkg,dated.replace("09:10","昨天\n09:10"),now).isEmpty())
+  check(ScreenPaymentParser.parsePayments(pkg,dated.replace("10:26","23:59"),now).map { it.cents } == listOf(400L))
+  check(ScreenPaymentParser.parsePayments(pkg,multiple.replace("￥54.00","￥54.00\n￥60.00"),now).isEmpty())
+  check(ScreenPaymentParser.parsePayments("com.example.chat",multiple,now).isEmpty())
+  val noisy="21:06\n微信友付\n测试停车场\n使用零钱支付\n¥4.00\n账单详情\n10:26\n测试小店\n|使用零钱支付\n54.00\n交易状态\n支付咸功,对方已收款"
+  check(ScreenPaymentParser.parsePayments(pkg,noisy,now).single().cents==5400L)
+  check(ScreenPaymentParser.parsePayments(pkg,noisy.replace("零钱","雪钱").replace("测试停车场\n使用","测试停车场\n便用"),now).single().cents==5400L)
+  check(ScreenPaymentParser.parsePayments(pkg,"21:06\n微信支付\n测试店\n使用零钱支付\n54.00",now).isEmpty())
   check(ScreenPaymentParser.parse("com.example.chat", card, now) == null)
   val result = ScreenPaymentParser.parse(pkg, "支付成功\n￥12.34\n商户\n测试咖啡", now) ?: error("Payment result not recognized")
   check(result.merchant == "测试咖啡" && result.cents == 1234L)
@@ -498,6 +579,12 @@ class LedgerTests:Instrumentation(){
   check(autoDebit.time == today.atTime(10,17,53).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli())
   check(ScreenPaymentParser.parse(meituan, "支付成功\n实付金额\n￥23.50\n商家\n测试面馆", now)?.merchant == "测试面馆")
   check(ScreenPaymentParser.parse(meituan, "美团支付\n支付成功\n¥12.34", now)?.merchant == "美团")
+  val jd="com.jingdong.app.mall"
+  check(ScreenPaymentParser.parse(jd,"支付成功\n实付金额\n￥68.90",now)?.let { it.merchant=="京东" && it.cents==6890L } == true)
+  check(ScreenPaymentParser.parse(jd,"待付款\n实付金额\n￥68.90",now)==null)
+  check(ScreenPaymentParser.parse(jd,"支付成功后可领取\n￥68.90",now)==null)
+  check(ScreenPaymentParser.parse(jd,"退款成功\n￥68.90",now)==null)
+  check(ScreenPaymentParser.parse(jd,"支付成功\n￥68.90\n￥30.00",now)==null)
   val meituanDetail = ScreenPaymentParser.parse(meituan,
    "账单详情\n测试面馆\n-64.95\n极速支付成功\n1笔返利待领取\n支付方式\n中国建设银行储蓄卡(0000)\n下单时间\n${LocalDate.now()} 10:26:18\n下单平台\n美团App\n消费场景\n外卖", now)!!
   check(meituanDetail.cents == 6495L && meituanDetail.merchant == "测试面馆")
@@ -508,6 +595,18 @@ class LedgerTests:Instrumentation(){
    "16688电商平台\n-9.77\n当前状态\n支付成功\n${today} 09:57:55\n支付时间\n商户全称\n测试网络科技有限公司", now)!!
   check(wechatDetail.merchant == "16688电商平台" && wechatDetail.cents == 977L)
   check(wechatDetail.time == today.atTime(9,57,55).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli())
+  val qrDetail=ScreenPaymentParser.parse(pkg,"测试收款人\n目留言\n交易详情\n主页\n-54.00\n扫二维码付款-给测试收款人\n支付成功\n当前状态\n转账时间\n${today.year}年${today.monthValue}月${today.dayOfMonth}日10:26:18",now)!!
+  check(qrDetail.merchant=="测试收款人" && qrDetail.time==today.atTime(10,26,18).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli())
+  check(qrDetail.timeExplicit)
+  check(ScreenPaymentParser.parse(pkg,"测试店\n-54.00\n支付成功\n转账时间\n昨天10:26",now)==null)
+  val keys=ScreenCaptureKeys()
+  val untimed=ScreenPayment("测试店",5400,now,false)
+  val stableKey=keys.forPayments(pkg,listOf(untimed)).single().second
+  check(keys.forPayments(pkg,listOf(untimed.copy(time=now+120_000))).single().second==stableKey)
+  keys.forPayments(pkg,emptyList())
+  check(keys.forPayments(pkg,listOf(untimed.copy(time=now+120_000))).single().second!=stableKey)
+  keys.observePackage("com.example.launcher")
+  check(keys.forPayments(pkg,listOf(untimed.copy(time=now+240_000))).single().second!=stableKey)
   check(java.time.Instant.ofEpochMilli(meituanDetail.time).atZone(java.time.ZoneId.systemDefault()).toLocalTime().toString() == "10:26:18")
   check(ScreenPaymentParser.parse(meituan, "待付款\n实付金额 ￥23.50\n商家 测试面馆", now) == null)
   check(ScreenPaymentParser.parse(alipay, "退款成功\n¥12.34\n商户\n测试店", now) == null)
@@ -519,6 +618,22 @@ class LedgerTests:Instrumentation(){
   check(store.ingest("screen", pkg, "屏幕识别", payment.json().put("time",payment.time+1000).toString(), payment.time+1000,key) == null)
   store.ingest("notification",pkg,"微信支付","向美团支付34.40元",payment.time+1000,"fixture-wx")
   check(store.txns().size == 1 && store.txns().single().events.size == 2)
+  store.db.clearAllTables()
+  val sameCard=qrDetail.copy(merchant="8测试收款人",time=qrDetail.time/60_000*60_000,kind="wechat-card")
+  val cardKey=keys.forPayments(pkg,listOf(sameCard)).single().second
+  val detailKey=keys.forPayments(pkg,listOf(qrDetail)).single().second
+  store.ingest("screen",pkg,"屏幕识别",sameCard.json().toString(),sameCard.time,cardKey)
+  store.ingest("screen",pkg,"屏幕识别",qrDetail.json().toString(),qrDetail.time,detailKey)
+  check(store.txns().size==1 && store.txns().single().events.size==2)
+  check(store.txns().single().merchant=="测试收款人" && store.txns().single().time==qrDetail.time)
+  check(store.ingest("screen",pkg,"屏幕识别",qrDetail.json().toString(),qrDetail.time,detailKey)==null)
+  val laterDetail=qrDetail.copy(time=qrDetail.time+1000)
+  store.ingest("screen",pkg,"屏幕识别",laterDetail.json().toString(),laterDetail.time,keys.forPayments(pkg,listOf(laterDetail)).single().second)
+  check(store.txns().size==2) { "Two separately timed detail payments must remain separate" }
+  store.db.clearAllTables()
+  store.ingest("screen",pkg,"屏幕识别",qrDetail.json().toString(),qrDetail.time,detailKey)
+  store.ingest("screen",pkg,"屏幕识别",sameCard.json().toString(),sameCard.time,cardKey)
+  check(store.txns().size==1 && store.txns().single().merchant=="测试收款人" && store.txns().single().time==qrDetail.time)
   if (ocr) {
    val file=java.io.File(targetContext.getExternalFilesDir(null),"screen-fixture.png")
    val bitmap=android.graphics.BitmapFactory.decodeFile(file.absolutePath) ?: error("Missing screenshot fixture")
@@ -578,6 +693,222 @@ class LedgerTests:Instrumentation(){
   store.set("autoGuard", "false")
   check(!capturePaymentNotification(store, notice("alibaba", 10, "付款成功", "付款金额 ￥13.20")))
   check(store.txns().size == 4)
+  store.set("autoGuard", "true")
+  val jd=notice("jd",20,"订单支付成功","商家：测试京东店；实付金额 ￥68.90，原价 ￥88.00")
+  check(capturePaymentNotification(store,jd))
+  check(!capturePaymentNotification(store,jd))
+  check(store.txns().single { it.cents==6890L }.let { it.merchant=="测试京东店" && it.category=="购物" })
+  check(!capturePaymentNotification(store,notice("jd",21,"京东","支付成功后可抽奖，价值￥100.00")))
+  check(!capturePaymentNotification(store,notice("jd",22,"订单待付款","付款金额 ￥25.00")))
+  store.set("channel:"+paymentNotificationChannels.getValue("jd"),"false")
+  check(!capturePaymentNotification(store,notice("jd",23,"支付成功","付款金额 ￥25.00")))
+ }
+
+ private fun verifyAlipayExpensePoints() {
+  val store=Store.get(targetContext)
+  store.db.clearAllTables()
+  val pkg="com.eg.android.AlipayGphone"
+  val time=System.currentTimeMillis()
+  val body="你有一笔10.29元的支出，点击领取10个支付宝积分。"
+  val raw=JSONObject().put("id","expense-points-fixture").put("source","notification").put("sender",pkg)
+   .put("title","交易提醒").put("body",body).put("time",time)
+  val parser=LedgerParser(targetContext.assets.open("parser.json").bufferedReader().use { it.readText() })
+  val tails=listOf("","，点此查看详情。","，点击查看账单详情！","，点击领取10个支付宝积分。","，点此领取 200 个支付宝积分>")
+  tails.forEach { tail ->
+   val item=parser.parse(JSONObject(raw.toString()).put("body","你有一笔10.29元的支出$tail")).transaction!!
+   check(item.cents==1029L && item.direction=="支出" && item.time==time && item.merchant=="待确认商户")
+   val refund=parser.parse(JSONObject(raw.toString()).put("title","退款提醒").put("body","你收到一笔10.29元退款$tail")).transaction!!
+   check(refund.cents==1029L && refund.direction=="退款")
+   val debit=parser.parse(JSONObject(raw.toString()).put("body","你在测试商家有一笔10.29元的免密／自动扣款支付$tail")).transaction!!
+   check(debit.cents==1029L && debit.direction=="支出" && debit.merchant=="测试商家")
+  }
+  listOf(body.replace("10.29","0.00"),body.replace("10.29","10.291"),body.replace("支出，","支出待确认，"),
+   body.replace("支出，","支出失败，"),body.replace("支出，","优惠，"),body+"另有20.00元",body.replace("10个支付宝积分","10元优惠"),
+   body.replace("你有一笔","你将有一笔")).forEach {
+   check(parser.parse(JSONObject(raw.toString()).put("body",it)).transaction==null) { "Invalid expense notice accepted" }
+  }
+  check(parser.parse(JSONObject(raw.toString()).put("sender","com.example.chat")).transaction==null)
+  check(parser.parse(JSONObject(raw.toString()).put("title","优惠提醒")).transaction==null)
+  check(parser.parse(JSONObject(raw.toString()).put("source","sms")).transaction==null)
+  val shared=JSONObject(raw.toString()).put("title","小荷包「测试的小荷包」资金变动").put("body","测试用户支付了10.29元，点击查看详情>")
+  check(parser.parse(shared).transaction==null)
+  check(parser.parse(JSONObject(raw.toString()).put("title","进度提醒").put("body","提现到中国民生银行(0000)已成功，点此查看详情。")).transaction==null)
+  mapOf("autoGuard" to "true","notifications" to "true","reminders" to "false","channel:$pkg" to "true").forEach(store::set)
+  fun notice(id:Int,title:String="交易提醒",text:String=body)=StatusBarNotification(pkg,pkg,id,null,Process.myUid(),Process.myPid(),0,
+   Notification.Builder(targetContext,"fixture").setContentTitle(title).setContentText(text).build(),Process.myUserHandle(),time)
+  val firstNotice=notice(1029)
+  val previousRules=store.setting("parserRules")
+  try {
+   store.set("parserRules","""[{"source":"notification","senders":["com.example.other"],"keywords":[],"amount":"(\\d+)","merchant":"(.*)"}]""")
+   check(!capturePaymentNotification(store,firstNotice))
+   check(store.rows("RawEvent").single().optString("status")=="未识别")
+   store.set("parserRules","")
+   store.set("channel:$pkg","false")
+   check(store.recoverAlipayNotices()==0)
+   store.set("channel:$pkg","true")
+   store.set("autoGuard","false")
+   check(store.recoverAlipayNotices()==0)
+   store.set("autoGuard","true")
+   check(store.recoverAlipayNotices()==1)
+   val item=store.txns().single()
+   check(item.cents==1029L && item.time==time && item.direction=="支出" && item.status=="待确认")
+   check(store.recoverAlipayNotices()==0 && !capturePaymentNotification(store,firstNotice))
+   check(!capturePaymentNotification(store,notice(1030,shared.getString("title"),shared.getString("body"))))
+   check(store.txns().size==1)
+   check(capturePaymentNotification(store,notice(1031)))
+   check(store.txns().size==2 && store.txns().all { it.cents==1029L })
+  } finally { store.set("parserRules",previousRules) }
+ }
+
+ private fun verifyAlipayRedPacket() {
+  val pkg="com.eg.android.AlipayGphone"
+  val now=System.currentTimeMillis()
+  val page="测试好友发的红包\n好运满满，幸运之星\n10.00元\n领取成功，已存入余额〉\n红包答谢\n表情答谢\n0.01元\n发红包\n加个鸡腿\n0.07元\n0.04元\n查看红包记录"
+  val found=ScreenPaymentParser.parse(pkg,page,now) ?: error("Received red packet not recognized")
+  check(found.cents==1000L && found.merchant=="测试好友" && found.direction=="收入" && found.kind=="alipay-redpacket" && !found.timeExplicit)
+  check(ScreenPaymentParser.parse(pkg,page.replace("10.00元","10.00\n元"),now)?.cents==1000L)
+  check(ScreenPaymentParser.parse(pkg,page.replace("余额","余颜"),now)?.cents==1000L)
+  check(ScreenPaymentParser.parse(pkg,page.replace("领取成功，已存入余额〉","待领取"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("领取成功，已存入余额〉","红包已被领完"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("领取成功，已存入余额〉","红包已过期"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("10.00元","10.00元\n20.00元"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("10.00元","0.00元"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("10.00元","10.001元"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("测试好友发的红包","口令红包"),now)==null)
+  check(ScreenPaymentParser.parse("com.taobao.taobao",page,now)==null)
+  val store=Store.get(targetContext)
+  store.db.clearAllTables()
+  val keys=ScreenCaptureKeys()
+  val key=keys.forPayments(pkg,listOf(found)).single().second
+  val item=store.ingest("screen",pkg,"屏幕识别",found.json().toString(),now,key)!!
+  check(item.direction=="收入" && item.category=="红包" && item.cents==1000L && item.status=="待确认")
+  val later=found.copy(time=now+120_000)
+  keys.forPayments(pkg,emptyList())
+  check(keys.forPayments(pkg,listOf(later)).single().second==key)
+  check(store.ingest("screen",pkg,"屏幕识别",later.json().toString(),later.time,key)==null && store.txns().size==1)
+ }
+
+ private fun verifyTaobaoOrder() {
+  val pkg="com.taobao.taobao"
+  val day=LocalDate.now()
+  val now=day.atTime(23,40).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+  val stamp=day.atTime(23,15,7).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+  val serial="2026120100000000000000001"
+  val page="待发货\n天猫测试电子旗舰店 >\n测试商品\n¥4.42\n商品总价\n¥9.86\n店铺优惠\n-¥0.99\n平台优惠\n-¥0.02\n实付款\n共减¥1.01\n优惠解析\n¥8.85\n付款时间\n$day 23:15:07\n创建时间\n$day 23:15:01\n支付宝交易号\n$serial"
+  val payment=ScreenPaymentParser.parse(pkg,page,now) ?: error("Paid Taobao order was not recognized")
+  check(payment.cents==885L && payment.merchant=="测试电子旗舰店" && payment.time==stamp && payment.serial==serial)
+  check(ScreenPaymentParser.parse(pkg,page.replace("实付款\n共减¥1.01\n优惠解析\n¥8.85","实付款 共减¥1.01 优惠解析 ¥8.85"),now)?.cents==885L)
+  val reverse=page.replace("实付款\n共减¥1.01\n优惠解析\n¥8.85","¥8.85 ^\n实付款 共减¥1.01 优惠解析>")
+  check(ScreenPaymentParser.parse(pkg,reverse,now)?.cents==885L)
+  check(ScreenPaymentParser.parse(pkg,reverse.replace("¥8.85 ^","商品总价\n¥9.86"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("实付款\n共减¥1.01\n优惠解析\n¥8.85","商品总价\n¥9.86\n实付款"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("付款时间\n$day 23:15:07\n",""),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("待发货","待付款"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("待发货","退款成功"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("¥8.85","¥8.85\n¥9.99"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("付款时间","创建时间"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("$serial",""),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page.replace("23:15:07","23:59:59"),now)==null)
+  check(ScreenPaymentParser.parse(pkg,page+"\n实付款\n¥9.99",now)==null)
+  check(ScreenPaymentParser.parse("com.example.shop",page,now)==null)
+  val keys=ScreenCaptureKeys()
+  val key=keys.forPayments(pkg,listOf(payment)).single().second
+  check(keys.forPayments(pkg,listOf(payment.copy(merchant="淘宝",time=now))).single().second==key)
+  val store=Store.get(targetContext)
+  store.db.clearAllTables()
+  val first=store.ingest("screen",pkg,"屏幕识别",payment.json().toString(),payment.time,key)!!
+  check(first.status=="待确认" && first.serial==serial && first.cents==885L && first.time==stamp)
+  check(store.ingest("screen",pkg,"屏幕识别",payment.json().toString(),payment.time,key)==null)
+  val second=payment.copy(serial="2026120100000000000000002")
+  val secondKey=keys.forPayments(pkg,listOf(second)).single().second
+  check(secondKey!=key)
+  store.ingest("screen",pkg,"屏幕识别",second.json().toString(),second.time,secondKey)
+  check(store.txns().size==2)
+  check(ScreenPaymentParser.parse(pkg,"支付成功\n付款金额 ¥12.34",now)?.cents==1234L)
+ }
+
+ private fun verifyAlipayDebit() {
+  val store=Store.get(targetContext)
+  store.db.clearAllTables()
+  val pkg="com.eg.android.AlipayGphone"
+  val merchant="测试出行旅游有限公司"
+  val body="你在${merchant}有一笔11.81元的免密/自动扣款支付，点击领取10个支付宝积分。"
+  val time=System.currentTimeMillis()
+  val raw=JSONObject().put("id","alipay-debit-fixture").put("source","notification").put("sender",pkg)
+   .put("title","交易提醒").put("body",body).put("time",time)
+  val parser=LedgerParser(targetContext.assets.open("parser.json").bufferedReader().use { it.readText() })
+  val parsed=parser.parse(raw).transaction ?: error("Actual automatic debit format was not recognized")
+  check(parsed.cents==1181L && parsed.direction=="支出" && parsed.merchant==merchant && parsed.time==time)
+  listOf("免密","自动扣款","免密/自动扣款").forEach { kind ->
+   check(parser.parse(JSONObject(raw.toString()).put("body",body.replace("免密/自动扣款",kind))).transaction?.cents==1181L)
+  }
+  listOf(body.replace("11.81","0.00"),body.replace("11.81","11.811"),body.replace("支付，","支付失败，"),
+   body.replace("支付，","支付待完成，"),body.replace("支付，","支付后，"),body+"另有12.00元",
+   body.replace("10个支付宝积分","10元优惠"),body.replace("有一笔","将有一笔"),body.replace("免密/自动扣款支付","退款成功")).forEach {
+    check(parser.parse(JSONObject(raw.toString()).put("body",it)).transaction==null) { "Unsafe debit variant accepted: $it" }
+   }
+  check(parser.parse(JSONObject(raw.toString()).put("sender","com.example.chat")).transaction==null)
+  check(parser.parse(JSONObject(raw.toString()).put("title","优惠提醒")).transaction==null)
+  check(parser.parse(JSONObject(raw.toString()).put("source","sms")).transaction==null)
+  mapOf("autoGuard" to "true","notifications" to "true","reminders" to "false","channel:$pkg" to "true").forEach(store::set)
+  val notice=StatusBarNotification(pkg,pkg,1181,null,Process.myUid(),Process.myPid(),0,
+   Notification.Builder(targetContext,"fixture").setContentTitle("交易提醒").setContentText(body).build(),Process.myUserHandle(),time)
+  val previousRules=store.setting("parserRules")
+  try {
+   store.set("parserRules","""[{"source":"notification","senders":["com.example.other"],"keywords":[],"amount":"(\\d+)","merchant":"(.*)"}]""")
+   check(!capturePaymentNotification(store,notice))
+   check(store.rows("RawEvent").single().optString("status")=="未识别")
+   store.set("parserRules","")
+   store.set("channel:$pkg","false")
+   check(store.recoverAlipayNotices()==0)
+   store.set("channel:$pkg","true")
+   check(store.recoverAlipayNotices()==1)
+   check(store.txns().single().let { it.cents==1181L && it.merchant==merchant && it.direction=="支出" && it.time==time })
+   check(store.recoverAlipayNotices()==0 && !capturePaymentNotification(store,notice))
+   check(store.txns().size==1)
+   val later=StatusBarNotification(pkg,pkg,1182,null,Process.myUid(),Process.myPid(),0,notice.notification,Process.myUserHandle(),time+2000)
+   check(capturePaymentNotification(store,later) && store.txns().size==2)
+  } finally { store.set("parserRules",previousRules) }
+ }
+
+ private fun verifyAlipayRefund() {
+  val store=Store.get(targetContext)
+  store.db.clearAllTables()
+  val pkg="com.eg.android.AlipayGphone"
+  mapOf("autoGuard" to "true","notifications" to "true","reminders" to "false","channel:$pkg" to "true").forEach(store::set)
+  val time=System.currentTimeMillis()
+  val body="你收到一笔24.86元退款，点此查看账单详情！"
+  val raw=JSONObject().put("id","refund-fixture").put("source","notification").put("sender",pkg)
+   .put("title","退款提醒").put("body",body).put("time",time)
+  val parser=LedgerParser(targetContext.assets.open("parser.json").bufferedReader().use { it.readText() })
+  val parsed=parser.parse(raw).transaction ?: error("Actual refund notice was not recognized")
+  check(parsed.cents==2486L && parsed.direction=="退款" && parsed.time==time && parsed.merchant=="待确认商户")
+  listOf(body.replace("24.86","0.00"),body.replace("24.86","24.861"),body.replace("退款，","退款处理中，"),
+   body.replace("退款，","退款失败，"),body.replace("元退款","元优惠"),body+"另有25.00元").forEach {
+    check(parser.parse(JSONObject(raw.toString()).put("body",it)).transaction==null)
+   }
+  check(parser.parse(JSONObject(raw.toString()).put("sender","com.example.chat")).transaction==null)
+  check(parser.parse(JSONObject(raw.toString()).put("title","优惠提醒")).transaction==null)
+  check(parser.parse(JSONObject(raw.toString()).put("source","sms")).transaction==null)
+  val notice=StatusBarNotification(pkg,pkg,2486,null,Process.myUid(),Process.myPid(),0,
+   Notification.Builder(targetContext,"fixture").setContentTitle("退款提醒").setContentText(body).build(),Process.myUserHandle(),time)
+  val previousRules=store.setting("parserRules")
+  try {
+   store.set("parserRules","""[{"source":"notification","senders":["com.example.other"],"keywords":[],"amount":"(\\d+)","merchant":"(.*)"}]""")
+   check(!capturePaymentNotification(store,notice))
+   check(store.rows("RawEvent").single().optString("status")=="未识别")
+   store.set("parserRules","")
+   store.set("channel:$pkg","false")
+   check(store.recoverAlipayNotices()==0)
+   store.set("channel:$pkg","true")
+   check(store.recoverAlipayNotices()==1)
+   val refund=store.txns().single()
+   check(refund.direction=="退款" && refund.cents==2486L && refund.status=="待确认" && refund.refundOf.isBlank())
+   check(store.recoverAlipayNotices()==0)
+   check(!capturePaymentNotification(store,notice) && store.txns().size==1)
+   store.save(Txn(cents=5400,merchant="测试原消费",category="其他",time=time-120_000))
+   check(store.spent(day(time))==2914L)
+  } finally { store.set("parserRules",previousRules) }
  }
 
  private fun verifyAlipayNotice() {
